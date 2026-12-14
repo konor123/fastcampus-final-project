@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>e0509_bringup</name>
+  <version>0.0.1</version>
+  <description>두산 E0509 ROS 2 드라이버 브링업</description>
+  <maintainer email="konor123@users.noreply.github.com">konor123</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>dsr_bringup2</exec_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
