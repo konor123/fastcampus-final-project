@@ -1,0 +1,9 @@
+layout (mm, rel. to id 6): {7: [90.0, 0.3, -0.9], 9: [90.3, -85.1, -2.3], 8: [0.3, -85.1, -0.1], 11: [90.6, -170.3, -4.6], 10: [0.4, -170.4, -3.4], 6: [0.0, 0.0, 0.0]}
+samples used: 19  mean reprojection 0.359 px (max 0.415)
+TSAI       t=[-20.8  43.8  37. ] mm  rpy=[ 1.1000e-01 -1.2700e+00 -1.7829e+02]  board spread pos mean 0.76 / max 1.46 mm, rot mean 0.292 / max 0.648 deg
+PARK       t=[-21.5  43.3  36.9] mm  rpy=[ 1.4000e-01 -1.4300e+00 -1.7931e+02]  board spread pos mean 0.72 / max 1.35 mm, rot mean 0.193 / max 0.402 deg
+HORAUD     t=[-21.5  43.3  36.9] mm  rpy=[ 1.3000e-01 -1.4300e+00 -1.7931e+02]  board spread pos mean 0.72 / max 1.34 mm, rot mean 0.194 / max 0.402 deg
+ANDREFF    t=[-20.7  41.4  55.7] mm  rpy=[ 1.5000e-01 -1.4200e+00 -1.7931e+02]  board spread pos mean 3.95 / max 6.55 mm, rot mean 0.193 / max 0.404 deg
+DANIILIDIS t=[-20.9  42.2  36.8] mm  rpy=[   0.29   -1.44 -179.34]  board spread pos mean 0.75 / max 1.74 mm, rot mean 0.197 / max 0.420 deg
+best: PARK -> saved data/run1/T_flange_cam.json
+static TF: ros2 run tf2_ros static_transform_publisher --x -0.02148 --y 0.04325 --z 0.03685 --qx 0.012451 --qy 0.001276 --qz 0.999903 --qw -0.006057 --frame-id link_6 --child-frame-id camera_color_optical_frame
