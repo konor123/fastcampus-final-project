@@ -1,0 +1,12 @@
+datasets/
+runs/
+weights/
+*.pt
+*.onnx
+*.engine
+.env
+.roboflow_api_key
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
