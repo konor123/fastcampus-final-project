@@ -1,6 +1,6 @@
 # SPEC-300 perception
 
-- 버전: v0.2
+- 버전: v0.3
 - 근거: `PLAN.md` 1.1, 4.1, 4.3–4.4절, `tools/yolo/README.md`
 - REQ 영역: `VIS`, `VRF`
 
@@ -8,6 +8,7 @@
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v0.3 | 2026-12-21 | PR #1 보정 디렉터리 경로 `cal/2026-12-21-handeye-341522302478/` 구체화 |
 | v0.2 | 2026-12-21 | 임의 연속 위치 동적 `VERIFY` IK·가시성 마스크·깊이 광학축 `Z_cut`·상호 배타 판정 반영. 구 `REQ-VIS-009`·`REQ-VRF-001`–`003`·`006` 폐기 후 `REQ-VIS-010`·`REQ-VRF-007`–`010` 신설(스캔 유효성은 `SPEC-200` `MRK`로 단일화) |
 | v0.1 | 2026-12-21 | 초안 작성(`YOLO11s-seg` 4클래스·`tools/yolo/` 연동, OOD 우선순위, depth 폴백, `VERIFY`) |
 
@@ -21,7 +22,7 @@
 ## 2. 입력·출력(interface 버전)
 
 - 기준 인터페이스: `SPEC-010` schema `v0.2`.
-- 입력: D455F color `1280×800@30`, depth `1280×720@30`(또는 `SPEC-200` 확정 aligned), `cal/<date>-handeye-341522302478/`, `/bins`(`BinMap`), `/dsr01/joint_states`, `VERIFY` 직전 점유 기준 영상.
+- 입력: D455F color `1280×800@30`, depth `1280×720@30`(또는 `SPEC-200` 확정 aligned), `cal/2026-12-21-handeye-341522302478/`, `/bins`(`BinMap`), `/dsr01/joint_states`, `VERIFY` 직전 점유 기준 영상.
 - 학습 산출물: `download_meta.json`, `dataset_report.json`, `prepare_manifest.json`, `train_summary.json`, 별도 `dataset_manifest.json`·split hash·`thresholds-v1.yaml`·`model-meta.yaml`.
 - 출력 토픽: `/detections`(`ObjectDetectionArray`), `/throw_result`(`ThrowResult`).
 

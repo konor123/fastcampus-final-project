@@ -1,6 +1,6 @@
 # SPEC-000 system
 
-- 버전: v0.2
+- 버전: v0.3
 - 근거: `PLAN.md` 0, 1, 3절
 - REQ 영역: `SYS`
 
@@ -8,6 +8,7 @@
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v0.3 | 2026-12-21 | PR #1(`cal/2026-12-21-handeye-341522302478/`, `tools/handeye/`) 반영 및 ROS 프레임명(`link_6`, `camera_color_optical_frame`, `camera_depth_optical_frame`)·`DRCF_VER=2` 빌드 정합화 |
 | v0.2 | 2026-12-21 | 임의 연속 통 위치·D455F 단독 관측 출처·MuJoCo(MJX) `sim/mujoco_throw/` 반영. `REQ-SYS-001`/`005` 폐기 후 `REQ-SYS-006`/`007`/`008` 신설 |
 | v0.1 | 2026-12-21 | 초안 작성(패키지 6종, 권한 단일화, SI·시각·`T_A_B` 규약, 보정 해시 강제) |
 
@@ -15,7 +16,7 @@
 
 AI 기반 쓰레기 분리배출 투척 로봇 전체에 공통으로 적용되는 시스템 경계, 주체 단일화, 단위·좌표·시각 규약, 보정 해시 강제, 관측 출처 계약을 정의한다.
 
-- 범위: ROS 2 Jazzy 패키지 6종(`e0509_bringup`, `sort_interfaces`, `sort_perception`, `sort_motion`, `sort_task`, `sort_mocks`), 시뮬레이션·학습 디렉터리(`sim/mujoco_throw/`), 보조 도구(`tools/generate_markers.py`, `tools/yolo/`), 실행 프로필(`mock`/`virtual`/`real`), SI·`T_A_B`·`t_capture` 규약, 실기/시뮬레이션 데이터 경계.
+- 범위: ROS 2 Jazzy 패키지 6종(`e0509_bringup`, `sort_interfaces`, `sort_perception`, `sort_motion`, `sort_task`, `sort_mocks`), 시뮬레이션·학습 디렉터리(`sim/mujoco_throw/`), 보조 도구(`tools/handeye/`, `tools/generate_markers.py`, `tools/yolo/`), 실행 프로필(`mock`/`virtual`/`real`), SI·`T_A_B`·`t_capture` 규약, 실기/시뮬레이션 데이터 경계.
 - 범위 밖: 메시지 필드·QoS(`SPEC-010`), 상태 머신(`SPEC-100-task.md`), 보정·스캔 절차(`SPEC-200`), 검출·동적 `VERIFY`(`SPEC-300`), 연속 ODE·스플라인/DRL(`SPEC-400`), MJX·잔차 RL·적응(`SPEC-410`), 기록 스키마(`SPEC-500`).
 
 ## 2. 입력·출력(interface 버전)
@@ -24,9 +25,9 @@ AI 기반 쓰레기 분리배출 투척 로봇 전체에 공통으로 적용되�
 - 실행 프로필 인자: `mode:=mock|virtual|real` (`e0509_bringup` 기본값 `virtual`).
 - 표준 좌표계 이름:
   - `base`: 로봇 베이스 기준 좌표계
-  - `ee`: E0509 플랜지 기준 좌표계
-  - `cam_color_optical`: D455F color 광학 프레임(`+X` 우, `+Y` 하, `+Z` 전방)
-  - `cam_depth_optical`: D455F depth 광학 프레임(`+X` 우, `+Y` 하, `+Z` 전방)
+  - `link_6`: E0509 플랜지 기준 좌표계(약칭 `ee`, 제어기 TCP 미설정 시 `posx` 기준)
+  - `camera_color_optical_frame`: D455F color 광학 프레임(`+X` 우, `+Y` 하, `+Z` 전방)
+  - `camera_depth_optical_frame`: D455F depth 광학 프레임(`+X` 우, `+Y` 하, `+Z` 전방)
   - `marker_<id>`: 정면 인쇄물 기준 AprilTag 프레임(`+X` 우, `+Y` 상 `^TOP`, `+Z` 통 밖)
   - `bin_<id>_mouth`: 통 입구 중심 프레임(`+X` 우, `+Y` 통 안, `+Z` 상)
 
@@ -37,6 +38,8 @@ AI 기반 쓰레기 분리배출 투척 로봇 전체에 공통으로 적용되�
 | 내부 물리 단위 | `m`, `s`, `rad`, `m/s`, `m/s²`, `quaternion (x, y, z, w)` | `PLAN.md` 0.2절 |
 | 변환 표기 | `T_A_B` = `B → A` 동차변환 | `PLAN.md` 0.2절 |
 | 현장 카메라 시리얼 | `341522302478` (구 시리얼 `313522301601` 거부) | `src/e0509_bringup/README.md` |
+| 보정 패키지 | `cal/2026-12-21-handeye-341522302478/` (`SHA256SUMS` 동결) | `cal/2026-12-21-handeye-341522302478/README.md` |
+| 로봇 드라이버 빌드 | `doosan-robot2` `dade65d` (`DRCF_VER=2` 필수) | `tools/handeye/README.md` |
 | ID–클래스 매핑 | `0: plastic`, `1: can`, `2: general` (`3: other`는 통 없음 → `HOLD`) | `PLAN.md` 1.1, 4.3절 |
 | 제어기 주소(`real`) | `110.120.1.63:12345` (PC `enp129s0` `110.120.1.4/24`) | `src/e0509_bringup/README.md` |
 
@@ -64,7 +67,7 @@ AI 기반 쓰레기 분리배출 투척 로봇 전체에 공통으로 적용되�
 ## 7. 성공 판정(측정 가능)
 
 - REQ-SYS-002: 내부 코드와 메시지는 SI·quaternion·`T_A_B`(`B→A`)만 사용하고 Doosan 단위 변환은 `motion_adapter` 1곳에서만 수행한다. PASS: 단위 변환 왕복 테스트 오차 `≤ 1e-6 m` / `≤ 1e-6 rad`, 어댑터 외 `mm`/`deg`/ZYZ 변환 `0`건.
-- REQ-SYS-003: 관측 메시지는 `t_capture` 노출 시각을 유지하고 `cam_color_optical`·`cam_depth_optical`·REP-103 축을 명시적으로 구분한다. PASS: 파이프라인 재생 시 입력 대비 `header.stamp` 변조 `0`건, 광학축 방향 단위 테스트 `100%` 통과.
+- REQ-SYS-003: 관측 메시지는 `t_capture` 노출 시각을 유지하고 `camera_color_optical_frame`·`camera_depth_optical_frame`·REP-103 축을 명시적으로 구분한다. PASS: 파이프라인 재생 시 입력 대비 `header.stamp` 변조 `0`건, 광학축 방향 단위 테스트 `100%` 통과.
 - REQ-SYS-004: 비전 좌표 구동은 시리얼 `341522302478`과 `SHA256SUMS`가 검증된 신규 보정 패키지에서만 허용한다. PASS: 구 시리얼(`313522301601`)·구 보정 ID(`cal-2026-11-07-handeye-01`)·해시 변조 fixture에서 비전 구동 허용 `0`건.
 - REQ-SYS-006: 라운드 결정자(`round_manager`)와 구동 주체(`sort_motion`)를 각 1개로 단일화하고 `mock`/`virtual`/`sim`의 실기 호출을 차단한다. PASS: 정적 import/호출 검사에서 타 패키지의 `/dsr01/motion/*` 직접 호출 `0`건, `mock`/`virtual`/`sim` 실기 명령 발행 `0`건.
 - REQ-SYS-007: ID–클래스 매핑(`0=plastic`, `1=can`, `2=general`)은 임의 연속 이동 및 6순열 교환에서 불변이다. PASS: 연속 좌표 이동·교환 계약 시험 매핑 오류 `0`건.

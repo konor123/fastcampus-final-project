@@ -45,10 +45,10 @@
 
 | 항목 | 사양 및 실측 사실 | 구분 |
 |---|---|---|
-| 로봇 | Doosan E0509 (`dsr01`), 6축, 반경 `900 mm`, 가반하중 `5 kg`, J1–J6 최대속도 `120/120/150/225/225/225 °/s`, J3·J5 `±155°`, 나머지 `±360°`. `doosan-robot2` Jazzy 커밋 `dade65d`, `DRCF GF02100300`, `DRFL GL013304`, 직결 제어기 `110.120.1.63:12345`, PC `enp129s0` `110.120.1.4/24` | 실측(사양·현장) |
+| 로봇 | Doosan E0509 (`dsr01`), 6축, 반경 `900 mm`, 가반하중 `5 kg`, J1–J6 최대속도 `120/120/150/225/225/225 °/s`, J3·J5 `±155°`, 나머지 `±360°`. `doosan-robot2` Jazzy 커밋 `dade65d`(`DRCF_VER=2` 빌드 필수; `DRCF_VER=3`는 실기 RT 연결 단계 비정상 종료 기록), `DRCF GF02100300`, `DRFL GL013304`, 제어기 TCP 미설정 시 `posx` = 플랜지(`link_6`), 직결 제어기 `110.120.1.63:12345`, PC `enp129s0` `110.120.1.4/24` | 실측(사양·현장) |
 | 로봇 지연·알람 | `MoveLine` async(`sync_type=1`) ack `46.1 ms`·정착 `2.78 s`(`ac-async-summary.json`의 `joint_onsets_s`는 `null`), `MoveLine` 동기 `100 mm@50 mm/s` 개시 `137.9 ms`·완료 `2.63 s`, `servol_stream` 50 Hz 개시 `507.7 ms`. `speedl` 100 Hz `29 ms`·`servol` 100 Hz `100 ms`는 최대 `0.031 m/s` 저속 벤치값. 알람 `1216`(servo 한계 초과)·`3206`(특이점 전환) 기록 | 실측(`2026-12-14`·`2026-11-07`) |
 | 그리퍼 | ROBOTIS RH-P12-RN(A), 자중 `500 g`, 행정 `0–106 mm`, 최대 **닫힘** 속도 `75 mm/s`(개방·분리 시간은 실측 불가로 DR 분포에 반영), 최대 파지력 `170 N`, Mode 5 Goal Current 제한, 플랜지 RS-485 Modbus-RTU 상주 DRL 연동. 이전 `OFF-2` 블로킹 `move_line` 트리거 지연 `0.405 s` vs 사전 대기 `3–5 ms` 기록 | 실측(사양·`2026-11-14`) |
-| 카메라 | Intel RealSense D455F, 시리얼 `341522302478`, FW `5.17.3.10`, USB 3.2. 활성 스트림 color `1280×800@30`, depth `1280×720@30`(데이터시트 Min-Z `520 mm`, 활성 실측 `TBD(실측 Phase 1)`). `realsense-ros 4.58.4`, `fastdds_large_shm.xml`. **이전 보정 `cal-2026-11-07-handeye-01`(시리얼 `313522301601`) 사용 금지** | 실측(`2026-12-14`)·사양 |
+| 카메라 | Intel RealSense D455F, 시리얼 `341522302478`, FW `5.17.3.10`, USB 3.2. 활성 스트림 color `1280×800@30`(해시 고정 출하 내부 `cal/2026-12-21-handeye-341522302478/camera.json`: `fx=645.64`, `fy=645.08`, `cx=646.60`, `cy=420.18`), depth `1280×720@30`(데이터시트 Min-Z `520 mm`, 활성 실측 `TBD(실측 Phase 1)`). `realsense-ros 4.58.4`, `fastdds_large_shm.xml`. **이전 보정 `cal-2026-11-07-handeye-01`(시리얼 `313522301601`) 사용 금지** | 실측(`2026-12-14`·`2026-12-21`)·사양 |
 | 개발 PC | `legionpc` (RTX 5070 Ti): YOLO11s-seg 학습·추론 및 MuJoCo(MJX/JAX) 병렬 학습·평가 | 사양 |
 | 쓰레기통 | 오픈형 얇은 플라스틱 정사각형 통 3개. **내경 `250 × 250 mm`, 높이 `380 mm`**(내측 반폭 `125 mm`, 벽 두께 무시 가능). 내부 무광·밝은 단색 라이너 및 바닥 완충 패드 권장 | 치수 확정(라이너 권장) |
 | 마커 | **AprilTag `36h11`, `200 × 200 mm` 인쇄 카드**(내부 8×8 검은 사각형 `160 mm` + 사방 `20 mm` 흰색 여백). ID `0`=`plastic`, `1`=`can`, `2`=`general`. 통 전면 가로 중앙, 카드 상단 림 아래 `20 mm` → **마커 중심 림 아래 `120 mm`, 입구 중심까지 수평 오프셋 `125 mm`**(15° 상향 웨지는 별도 6자유도 파일) | 초기 설계값 |
@@ -152,17 +152,18 @@ sort_perception   sort_motion      sim/mujoco_throw    sort_mocks
 D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 ```
 
-- **패키지 6종 + 시뮬레이션 디렉터리:** `e0509_bringup`(기존 유지, `mock`/`virtual`/`real`), `sort_interfaces`(`SPEC-010` schema `v0.2`), `sort_perception`, `sort_motion`, `sort_task`, `sort_mocks`, `sim/mujoco_throw/`.
-- **TF 트리:** `base ─ T_base_ee(t_capture) ─ ee ─ T_ee_cam(S/N 341522302478) ─ cam_color_optical ─ T_cam_marker ─ marker_<id> ─ T_marker_mouth ─ bin_<id>_mouth`.
+- **패키지 6종 + 시뮬레이션·보조 도구:** `e0509_bringup`(기존 유지, `mock`/`virtual`/`real`), `sort_interfaces`(`SPEC-010` schema `v0.2`), `sort_perception`, `sort_motion`, `sort_task`, `sort_mocks`, `sim/mujoco_throw/`, `tools/handeye/`(`collect.py`, `calibrate.py`, `camera_view.py`), `tools/yolo/`, `tools/generate_markers.py`.
+- **TF 트리:** `base ─ T_base_ee(t_capture) ─ link_6 ─ T_ee_cam(cal/2026-12-21-handeye-341522302478) ─ camera_color_optical_frame ─ T_cam_marker ─ marker_<id> ─ T_marker_mouth ─ bin_<id>_mouth`.
 - **주요 ROS 2 인터페이스 (`SPEC-010` schema `v0.2`):** Action(`RunRound`, `ScanBins`, `Pick`, `Throw`, `Verify`), Service(`PlanThrow`, `Stop`), Topic(`/bins`, `/detections`, `/throw_result`, `/heartbeat`, `/status`). 중복 `throw_id`는 `Throw` 재실행에서 거부하고, 만료 `deadline` 명령은 실행 전에 폐기한다.
 
 ## 4. 비전 · 보정 · 다중 시점 스캔 · 동적 `VERIFY`
 
 ### 4.1 D455F 보정 및 신규 Hand-Eye
 
-- color `1280×800@30`(16:10), raw depth `1280×720@30`(16:9)의 내부 파라미터, `T_color_depth`, `depth_scale`을 `341522302478`에서 분리 산출하고 `T_ee_cam`은 `cam_color_optical` 기준으로 고정한다.
+- color `1280×800@30`(16:10), raw depth `1280×720@30`(16:9)의 내부 파라미터, `T_color_depth.json`, `depth_scale`을 `341522302478`에서 분리 관리하고 `T_ee_cam`은 parent `link_6`, child `camera_color_optical_frame` 기준으로 고정한다.
 - `640×640` letterbox manifest(color 상하 `120 px`, raw depth 상하 `140 px`, aligned `1280×800`은 `120 px`). AprilTag PnP와 마스크→depth 투영은 **원해상도 `1280×800`**에서만 수행한다.
-- 신규 Eye-in-Hand 보정: ChArUco `30–50`장(RMS `< 0.5 px`) → 비평행 `15–30`자세 `AX=XB`+LM → 작업대 2높이 독립 `20`점 접촉 검증(`p95 ≤ 5 mm`·최대 `≤ 8 mm`, 회전 `p95 ≤ 0.3°`·최대 `≤ 0.5°`) → 연속 작업공간 다지점 정적 표적 검증(`p95 ≤ 15 mm`·최대 `≤ 20 mm`). `cal/<date>-handeye-341522302478/` 아래 9개 파일 + `SHA256SUMS`로 동결.
+- **완료(`cal/2026-12-21-handeye-341522302478/`, `tools/handeye/`):** `camera.json`(color `1280×800`, `fx=645.64`, `fy=645.08`, `cx=646.60`, `cy=420.18`), 작업대 ArUco `DICT_4X4_50` ID `6–11`(`60 mm`, 2×3) `19`자세 수집(`poses.json`), OpenCV `calibrateHandEye` 5종 비교 후 `PARK` 채택(`T_ee_cam.json`: `t=[−21.48, +43.25, +36.85] mm`, 재투영 평균 `0.36 px`/최대 `0.42 px`, 보드 흩어짐 평균 `0.72 mm`/최대 `1.35 mm`·회전 `0.19°`/`0.40°`), `calibrate_log.txt`, `README.md`, `SHA256SUMS` 검증 완료.
+- **미완료(비전 좌표 구동 전 필수):** ① depth `1280×720@30` 내부(`depth_camera.json`)·`T_color_depth.json`·`depth_scale`·활성 `Min-Z` 및 raw vs aligned 고정, ② 작업대 2높이 독립 `20`점 TCP 접촉 검증(`p95 ≤ 5 mm`·최대 `≤ 8 mm`, 회전 `p95 ≤ 0.3°`·최대 `≤ 0.5°`) 및 연속 다지점 정적 표적 검증(`p95 ≤ 15 mm`·최대 `≤ 20 mm`) → `validation.md` 작성(오차 초과 시 ChArUco 재보정), ③ ID별 실측 `T_marker_mouth_id{0,1,2}.json` 추가 및 `SHA256SUMS` 재동결.
 
 ### 4.2 다중 시점 빈손 `SCAN_BINS` (임의 연속 통 위치)
 
@@ -220,7 +221,7 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 | 단계 | `[ON]` 오프라인 검증 | `[OFF]` 실기 정량 기준 |
 |---|---|---|
 | **Phase 0** 계약·mock | `SPEC-010` schema `v0.2`, SI 변환, 연속 배치·오류 mock, `trials.jsonl` 분리 검증 | 직결망 영구 수동 IPv4(`enp129s0`) 연결, D455F `341522302478` 활성 스트림·`Min-Z` 확인 |
-| **Phase 1** 보정·스캔·관측 | 구 보정 거부, `640` 패딩 역변환, OpenCV 동치, 다중 시점 융합·가시성 IK | ChArUco RMS `< 0.5 px`, Hand-Eye `20`점 접촉 `p95 ≤ 5 mm`·최대 `≤ 8 mm`·회전 `p95 ≤ 0.3°`, 연속 다지점 정적 지도 `p95 ≤ 15 mm`·최대 `≤ 20 mm`, 3통 스캔·`VERIFY` 가시 마스크 검증 |
+| **Phase 1** 보정·스캔·관측 | 구 보정 거부, `640` 패딩 역변환, OpenCV 동치, 다중 시점 융합·가시성 IK | color 재투영 `0.36 px`·`PARK` `19`자세 완료(`T_ee_cam.json`), 잔여 depth(`depth_camera.json`/`T_color_depth.json`/`Min-Z`)·`20`점 TCP 접촉 `p95 ≤ 5 mm`·최대 `≤ 8 mm`·회전 `p95 ≤ 0.3°`·연속 다지점 정적 지도 `p95 ≤ 15 mm`·최대 `≤ 20 mm`·3통 스캔·`VERIFY` 가시 마스크 검증 |
 | **Phase 2** ODE·MJX·RL | `k=0`/항력 3점 회귀(`≤ 1e-3 m/s`, `≤ 1 mm`), `W_throw∩W_verify` 공백 처리, MJX 외력/접촉/`dt` 회귀, `ODE → CEM 증류 → 1-step PPO` 미사용 영역 대조, 배포 동치 | `move_spline_joint`+DRL 공존 및 위상 해상도 확인(불가 시 `amovesj` 별도 버전), RTX 5070 Ti 병렬 처리량·VRAM 벤치마크 |
 | **Phase 3** YOLO·`VERIFY` | 4클래스 `70/15/15` 분할·누수 `0`건, OOD 보류 `≥ 95%`, depth 폴백, 4종 상호 배타 판정·누적 `0–3`개 | `general` `N ≥ 30` 오분류 `0`건 목표, 동적 `VERIFY` 정렬 `p95 ≤ 2 px`·`≤ 5 mm`, 빈 통/그림자/투명 대조군 오판 `IN` `0`건 |
 | **Phase 4** 적응·통합 E2E | 적응 예산·`UNKNOWN` 제외·편향 복원 단위 시험, 정책/데이터 분할 감사 | 동결 정책 `10–30`회 전역 1–2축 편향 적응(채택 미달 시 `b=0`), 별도 연속 배치 독립 E2E 평가 및 6순열·임의 이동 재스캔 확인 |
