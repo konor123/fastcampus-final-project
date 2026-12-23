@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -104,15 +105,36 @@ def cuda_preflight(device: str) -> dict[str, Any]:
         raise RuntimeError("CUDA preflight 행렬곱 결과에 비정상 값이 포함되었습니다.")
 
     cap = torch.cuda.get_device_capability(dev_idx)
+    hip_ver = getattr(torch.version, "hip", None)
+    gpu_name = torch.cuda.get_device_name(dev_idx)
+    try:
+        archs = torch.cuda.get_arch_list()
+    except Exception:
+        archs = []
+
+    if hip_ver:
+        hip_vis = os.environ.get("HIP_VISIBLE_DEVICES")
+        if hip_vis is None:
+            print(
+                "[warn] ROCm 환경에서 HIP_VISIBLE_DEVICES가 미설정입니다. "
+                "homePC(RX 6700 XT) WSL2에서는 내장 그래픽 회피를 위해 HIP_VISIBLE_DEVICES=1을 설정하세요.",
+                file=sys.stderr,
+            )
+        if any(tok in gpu_name.lower() for tok in ("raphael", "renoir", "cezanne", "igpu", "integrated")):
+            print(f"[warn] 선택된 HIP 장치가 내장 그래픽일 수 있습니다: {gpu_name}", file=sys.stderr)
+
     info = {
         "device": str(torch_dev),
-        "gpu_name": torch.cuda.get_device_name(dev_idx),
+        "gpu_name": gpu_name,
         "capability": f"sm_{cap[0]}{cap[1]}",
         "cuda_version": torch.version.cuda,
+        "hip_version": hip_ver,
+        "hip_visible_devices": os.environ.get("HIP_VISIBLE_DEVICES"),
         "torch_version": torch.__version__,
-        "archs": torch.cuda.get_arch_list(),
+        "archs": archs,
     }
-    print(f"[preflight] CUDA OK: {info['gpu_name']} ({info['capability']}), torch={info['torch_version']}")
+    backend = f"ROCm/HIP {hip_ver}" if hip_ver else f"CUDA {torch.version.cuda}"
+    print(f"[preflight] {backend} OK: {info['gpu_name']} ({info['capability']}), torch={info['torch_version']}")
     return info
 
 
@@ -167,6 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--export-onnx", action="store_true", help="학습 후 best.pt를 ONNX로 내보내기")
     parser.add_argument("--resume", action="store_true", help="지정한 --model 체크포인트에서 학습 재개")
     parser.add_argument("--lr0", type=float, default=None, help="초기 학습률 (선택)")
+    parser.add_argument("--no-amp", action="store_true", help="AMP 비활성화 (ROCm MIOpen 이슈 시 fp32 학습)")
     return parser
 
 
@@ -232,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
         "patience": patience,
         "seed": args.seed,
         "deterministic": True,
-        "amp": True,
+        "amp": not args.no_amp,
         "degrees": 15.0,
         "fliplr": 0.5,
         "flipud": 0.2,

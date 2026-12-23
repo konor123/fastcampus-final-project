@@ -179,6 +179,10 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 ### 4.3 3종 분류 · OOD 보류 · Depth 결손 폴백
 
 - `YOLO11s-seg` 4클래스(`plastic`, `can`, `general`, `other`), `tools/yolo/` 파이프라인(`inspect_dataset.py --schema 4class --prepare-out <출력> --dedup-splits` → 학습 `data.yaml`에서 `test:` 키 제거 → `train_yolo.py --data <출력>/data.yaml --model yolo11s-seg.pt --export-onnx`), 인스턴스·장면 단위 `70 / 15 / 15` 분할.
+- **4클래스 데이터 준비 2단계 경로 및 학습 환경 연동:**
+  - **공개 사전 코퍼스(경로 1):** 공식 **TACO**(`1,500`장, `4,784`개 polygon, `CC BY 4.0`)를 `download_taco.py` → `convert_coco_seg.py --preset taco4` → `merge_seg_datasets.py --link-mode copy --portable-yaml`로 누수 없는 `70 / 15 / 15` 이식형 4클래스 데이터셋으로 구축한다(`ians-research/trashscan` v5는 `1,401`장 실라벨 검사에서 `waste 4,622 / botella 5` 단일화가 확인되어 4클래스 제외; 타 Roboflow COCO 후보 추가 시 `--inspect-only` 선행 검증).
+  - **국내 실물 외형 보강(경로 2):** **AI-Hub 「재활용품 분류 및 선별 데이터」**(및 「생활 폐기물 이미지」) 수동 다운로드 후 `convert_aihub_seg.py`(COCO/`IMAGE_INFO`·`Bounding` `POLYGON`·LabelMe 3형식 지원, OOD 검증 시편은 `--exclude-labels`로 분리)로 필요 4클래스 polygon만 추출해 `merge_seg_datasets.py`로 병합한다.
+  - **학습 환경:** 사전학습은 `home` PC(WSL2 `Ubuntu-24.04`, RX 6700 XT ROCm, `setup_homepc_wsl_env.sh` + `HIP_VISIBLE_DEVICES=1`) 또는 `legionpc`(RTX 5070 Ti CUDA `cu128`)에서 수행하고, 대표 시편 3종 동결 후 현장 D455F 탑뷰 4클래스 촬영·polygon 데이터를 병합해 최종 본 학습 및 `thresholds-v1.yaml` 동결을 완료한다.
 - `HOLD` 우선순위: `other` → OOD 점수 초과(`thresholds-v1.yaml`) → `confidence < τ` → `margin` 미달 → 다중 병합/경계 걸림 → 파지 폭(`> 106 mm`) 불일치 → `5`프레임 다수결 `≥ 2`표 불일치(`general` 폴백 금지).
 - Depth 결손 폴백(무효 비율 초기 `30–40%` 이상): RANSAC 평면 + RGB 배경 차분 + 치수 prior + 필요 시 `±150–200 mm` 측방 다시점 융합(`σ > 15 mm` 시 `HOLD`, `Min-Z` 미만 점 폐기).
 

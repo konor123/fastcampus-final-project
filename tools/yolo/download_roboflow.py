@@ -192,6 +192,12 @@ def extract_version_number(ver_obj: Any) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def locate_coco_annotations(root: Path) -> list[Path]:
+    return sorted(root.rglob("_annotations.coco.json")) + sorted(
+        p for p in root.rglob("*.json") if p.name == "annotations.json"
+    )
+
+
 def download_via_sdk(
     api_key: str,
     workspace: str,
@@ -199,7 +205,7 @@ def download_via_sdk(
     version_num: int | None,
     export_format: str,
     output_dir: Path,
-) -> tuple[int, Path]:
+) -> tuple[int, Path | None, list[Path]]:
     from roboflow import Roboflow
 
     rf = Roboflow(api_key=api_key)
@@ -228,7 +234,21 @@ def download_via_sdk(
     version = project.version(version_num)
     dataset = version.download(export_format, location=str(output_dir.resolve()), overwrite=True)
     ds_loc = Path(getattr(dataset, "location", output_dir)).resolve()
-    data_yaml = locate_data_yaml(ds_loc)
+
+    if export_format.lower().startswith("coco"):
+        coco_files = locate_coco_annotations(ds_loc)
+        if not coco_files:
+            coco_files = locate_coco_annotations(output_dir)
+        return version_num, None, coco_files
+
+    try:
+        data_yaml = locate_data_yaml(ds_loc)
+    except FileNotFoundError:
+        coco_files = locate_coco_annotations(ds_loc)
+        if coco_files:
+            return version_num, None, coco_files
+        raise
+
     if data_yaml.parent.resolve() != output_dir.resolve():
         for entry in list(data_yaml.parent.iterdir()):
             dest = output_dir / entry.name
@@ -237,7 +257,7 @@ def download_via_sdk(
             shutil.move(str(entry), str(dest))
         shutil.rmtree(data_yaml.parent, ignore_errors=True)
         data_yaml = output_dir / "data.yaml"
-    return version_num, data_yaml
+    return version_num, data_yaml, []
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -274,18 +294,28 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = Path(args.output).expanduser().resolve()
     api_key_file = Path(args.api_key_file)
 
+    coco_files: list[Path] = []
+    data_yaml: Path | None = None
     if args.zip_path:
         zip_path = Path(args.zip_path).expanduser().resolve()
         print(f"[info] 로컬 ZIP 압축 해제: {zip_path} -> {output_dir}")
         safe_extract_zip(zip_path, output_dir)
-        data_yaml = flatten_if_nested(output_dir)
+        if args.format.lower().startswith("coco"):
+            coco_files = locate_coco_annotations(output_dir)
+        else:
+            try:
+                data_yaml = flatten_if_nested(output_dir)
+            except FileNotFoundError:
+                coco_files = locate_coco_annotations(output_dir)
+                if not coco_files:
+                    raise
         source = f"zip:{zip_path.name}"
     else:
         api_key = read_api_key(api_key_file)
         if not api_key:
             print_missing_auth_help(api_key_file)
             return 2
-        version_num, data_yaml = download_via_sdk(
+        version_num, data_yaml, coco_files = download_via_sdk(
             api_key=api_key,
             workspace=workspace,
             project_slug=project_slug,
@@ -295,7 +325,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         source = "roboflow_api"
 
-    yaml_data = normalize_data_yaml(data_yaml)
+    yaml_data: dict[str, Any] = {}
+    if data_yaml is not None:
+        yaml_data = normalize_data_yaml(data_yaml)
+
     meta = {
         "workspace": workspace,
         "project": project_slug,
@@ -303,14 +336,18 @@ def main(argv: list[str] | None = None) -> int:
         "format": args.format,
         "source": source,
         "downloaded_at_utc": datetime.now(timezone.utc).isoformat(),
-        "data_yaml": str(data_yaml.resolve()),
+        "data_yaml": str(data_yaml.resolve()) if data_yaml is not None else None,
+        "coco_annotations": [str(p.resolve()) for p in coco_files],
         "names": yaml_data.get("names"),
         "nc": yaml_data.get("nc"),
     }
     meta_path = output_dir / "download_meta.json"
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"[ok] 메타데이터 저장: {meta_path}")
-    print(f"[ok] data.yaml: {data_yaml.resolve()}")
+    if data_yaml is not None:
+        print(f"[ok] data.yaml: {data_yaml.resolve()}")
+    else:
+        print(f"[ok] COCO annotations ({len(coco_files)}): {[str(p) for p in coco_files]}")
     return 0
 
 
