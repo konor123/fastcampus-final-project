@@ -4,6 +4,10 @@ weights/
 *.pt
 *.onnx
 *.engine
+!models/
+!models/**/
+!models/**/*.pt
+!models/**/*.onnx
 .env
 .roboflow_api_key
 __pycache__/

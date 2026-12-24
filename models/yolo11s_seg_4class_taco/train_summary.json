@@ -1,0 +1,195 @@
+{
+  "completed_at_utc": "2026-12-23T11:39:31.426755+00:00",
+  "task": "segment",
+  "detected_label_format": "segment",
+  "model": "yolo11s-seg.pt",
+  "smoke_test": false,
+  "data_yaml": "/home/user/final-project/datasets/taco_4class_seg_portable/data.yaml",
+  "save_dir": "/home/user/final-project/runs/taco_4class_seg_homepc",
+  "best_pt": "/home/user/final-project/runs/taco_4class_seg_homepc/weights/best.pt",
+  "last_pt": "/home/user/final-project/runs/taco_4class_seg_homepc/weights/last.pt",
+  "onnx_path": "/home/user/final-project/runs/taco_4class_seg_homepc/weights/best.onnx",
+  "hyperparameters": {
+    "data": "/home/user/final-project/datasets/taco_4class_seg_portable/data.yaml",
+    "epochs": 100,
+    "imgsz": 640,
+    "batch": 16,
+    "device": "0",
+    "workers": 4,
+    "patience": 20,
+    "seed": 42,
+    "deterministic": true,
+    "amp": true,
+    "degrees": 15.0,
+    "fliplr": 0.5,
+    "flipud": 0.2,
+    "hsv_h": 0.015,
+    "hsv_s": 0.5,
+    "hsv_v": 0.4,
+    "mosaic": 1.0,
+    "close_mosaic": 10,
+    "project": "/home/user/final-project/runs",
+    "name": "taco_4class_seg_homepc",
+    "exist_ok": false
+  },
+  "runtime": {
+    "ultralytics_version": "8.4.254",
+    "gpu": {
+      "device": "cuda:0",
+      "gpu_name": "AMD Radeon RX 6700 XT",
+      "capability": "sm_103",
+      "cuda_version": null,
+      "hip_version": "7.19.26512",
+      "hip_visible_devices": "1",
+      "torch_version": "2.17.0a0+rocm10.4.0a20261223",
+      "archs": [
+        "gfx942",
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1151",
+        "gfx1200",
+        "gfx1201",
+        "gfx1250",
+        "gfx90a",
+        "gfx950",
+        "gfx900",
+        "gfx90c",
+        "gfx906",
+        "gfx908",
+        "gfx1010",
+        "gfx1011",
+        "gfx1012",
+        "gfx1030",
+        "gfx1031",
+        "gfx1032",
+        "gfx1033",
+        "gfx1034",
+        "gfx1035",
+        "gfx1036",
+        "gfx1150",
+        "gfx1152",
+        "gfx1153",
+        "gfx1170",
+        "gfx1171"
+      ]
+    }
+  },
+  "metrics_val": {
+    "box": {
+      "precision": 0.4465100259762902,
+      "recall": 0.46341941879870774,
+      "mAP50": 0.440939004962065,
+      "mAP50_95": 0.36212919542683286,
+      "per_class": {
+        "plastic": {
+          "precision": 0.4683392984677147,
+          "recall": 0.6949152542372882,
+          "AP50": 0.601961309186415
+        },
+        "can": {
+          "precision": 0.42164003405485356,
+          "recall": 0.4722222222222222,
+          "AP50": 0.4763062187346857
+        },
+        "general": {
+          "precision": 0.39986519616098964,
+          "recall": 0.2962962962962963,
+          "AP50": 0.3450325977952013
+        },
+        "other": {
+          "precision": 0.49619557522160307,
+          "recall": 0.3902439024390244,
+          "AP50": 0.34045589413195804
+        }
+      }
+    },
+    "seg": {
+      "precision": 0.4523406166876969,
+      "recall": 0.4527187593799919,
+      "mAP50": 0.43276449261629163,
+      "mAP50_95": 0.34004106792324995,
+      "per_class": {
+        "plastic": {
+          "precision": 0.47534125304505165,
+          "recall": 0.6949152542372882,
+          "AP50": 0.6020258668073122
+        },
+        "can": {
+          "precision": 0.44310207331752294,
+          "recall": 0.4722222222222222,
+          "AP50": 0.46969295539415745
+        },
+        "general": {
+          "precision": 0.42003583965134234,
+          "recall": 0.2962962962962963,
+          "AP50": 0.34546863214234913
+        },
+        "other": {
+          "precision": 0.47088330073687046,
+          "recall": 0.3474412647641609,
+          "AP50": 0.3138705161213478
+        }
+      }
+    }
+  },
+  "metrics_test": {
+    "box": {
+      "precision": 0.4629951536759975,
+      "recall": 0.35555542012261954,
+      "mAP50": 0.3290011322493782,
+      "mAP50_95": 0.2574384191767858,
+      "per_class": {
+        "plastic": {
+          "precision": 0.4171076532914666,
+          "recall": 0.42857142857142855,
+          "AP50": 0.36732627278062463
+        },
+        "can": {
+          "precision": 0.47388447522462684,
+          "recall": 0.5106313839945215,
+          "AP50": 0.5408297705635529
+        },
+        "general": {
+          "precision": 0.5210216235939217,
+          "recall": 0.2830188679245283,
+          "AP50": 0.24305034062310388
+        },
+        "other": {
+          "precision": 0.4399668625939747,
+          "recall": 0.2,
+          "AP50": 0.16479814503023144
+        }
+      }
+    },
+    "seg": {
+      "precision": 0.4754125829136465,
+      "recall": 0.34979379240964587,
+      "mAP50": 0.3315326983623947,
+      "mAP50_95": 0.2382561740961285,
+      "per_class": {
+        "plastic": {
+          "precision": 0.42844492811009066,
+          "recall": 0.4126984126984127,
+          "AP50": 0.3406605510069263
+        },
+        "can": {
+          "precision": 0.47575395307970075,
+          "recall": 0.5,
+          "AP50": 0.53767498796101
+        },
+        "general": {
+          "precision": 0.568318818024224,
+          "recall": 0.2981902931231342,
+          "AP50": 0.2856309539327805
+        },
+        "other": {
+          "precision": 0.42913263244057054,
+          "recall": 0.18828646381703648,
+          "AP50": 0.1621643005488617
+        }
+      }
+    }
+  }
+}
