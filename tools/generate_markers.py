@@ -7,19 +7,23 @@ MM_TO_PT = 72.0 / 25.4
 PAGE_W_MM = 210.0
 PAGE_H_MM = 297.0
 
-CARD_SIZE_MM = 200.0
+CARD_W_MM = 200.0
+TITLE_BAND_MM = 40.0
+CARD_H_MM = 200.0 + TITLE_BAND_MM  # 240.0 mm (200x200 tag+quiet + 40 mm title band)
 TAG_SIZE_MM = 160.0
-QUIET_MM = (CARD_SIZE_MM - TAG_SIZE_MM) / 2.0  # 20.0 mm
+QUIET_MM = (CARD_W_MM - TAG_SIZE_MM) / 2.0  # 20.0 mm
 CELL_MM = TAG_SIZE_MM / 8.0  # 20.0 mm per cell (6x6 data + 1-cell border)
 
-CARD_X0 = (PAGE_W_MM - CARD_SIZE_MM) / 2.0  # 5.0 mm
-CARD_Y0 = 25.0  # top margin to top trim line
-CARD_X1 = CARD_X0 + CARD_SIZE_MM  # 205.0 mm
-CARD_Y1 = CARD_Y0 + CARD_SIZE_MM  # 225.0 mm
+CARD_X0 = (PAGE_W_MM - CARD_W_MM) / 2.0  # 5.0 mm
+CARD_Y0 = 15.0  # top margin to top trim line
+CARD_X1 = CARD_X0 + CARD_W_MM  # 205.0 mm
+CARD_Y1 = CARD_Y0 + CARD_H_MM  # 255.0 mm
 CENTER_X = PAGE_W_MM / 2.0  # 105.0 mm
 
 TAG_X0 = CARD_X0 + QUIET_MM  # 25.0 mm
-TAG_Y0 = CARD_Y0 + QUIET_MM  # 45.0 mm
+TAG_Y0 = CARD_Y0 + QUIET_MM  # 35.0 mm (tag spans y=35..195; bottom quiet zone y=195..215)
+TITLE_FONT_PT = 92.0  # cap height ~23.3 mm
+TITLE_BASELINE_Y = 242.0  # caps top ~218.7 mm (23.7 mm below black tag), 13.0 mm above bottom cut line
 
 # Official AprilRobotics/apriltag-imgs tag36h11 upright 8x8 grids ('#'=black, '.'=white)
 # Verified 180-deg equivalent to OpenCV cv2.aruco.DICT_APRILTAG_36h11.
@@ -27,7 +31,8 @@ TAGS = [
     (
         0,
         "plastic",
-        "PLASTIC",
+        "PET",
+        "PET (plastic)",
         [
             "########",
             "#..#.#.#",
@@ -43,6 +48,7 @@ TAGS = [
         1,
         "can",
         "CAN",
+        "CAN",
         [
             "########",
             "#..#..##",
@@ -57,7 +63,8 @@ TAGS = [
     (
         2,
         "general",
-        "GENERAL",
+        "OTHER",
+        "OTHER (general)",
         [
             "########",
             "#..#...#",
@@ -89,10 +96,32 @@ _HELV_WIDTHS = {
 }
 
 
+# Official Adobe Helvetica-Bold AFM glyph widths (1/1000 em; '-' uses StandardEncoding /hyphen = 333).
+_HELV_BOLD_WIDTHS = {
+    " ": 278, "!": 333, "\"": 474, "%": 889, "&": 722, "'": 278, "(": 333, ")": 333,
+    "+": 584, ",": 278, "-": 333, ".": 278, "/": 278, ":": 333, ";": 333, "=": 584,
+    "^": 584, "_": 556, "|": 280,
+    "0": 556, "1": 556, "2": 556, "3": 556, "4": 556,
+    "5": 556, "6": 556, "7": 556, "8": 556, "9": 556,
+    "A": 722, "B": 722, "C": 722, "D": 722, "E": 667, "F": 611, "G": 778, "H": 722,
+    "I": 278, "J": 556, "K": 722, "L": 611, "M": 833, "N": 722, "O": 778, "P": 667,
+    "Q": 778, "R": 722, "S": 667, "T": 611, "U": 722, "V": 667, "W": 944, "X": 667,
+    "Y": 667, "Z": 611,
+    "a": 556, "b": 611, "c": 556, "d": 611, "e": 556, "f": 333, "g": 611, "h": 611,
+    "i": 278, "j": 278, "k": 556, "l": 278, "m": 889, "n": 611, "o": 611, "p": 611,
+    "q": 611, "r": 389, "s": 556, "t": 333, "u": 611, "v": 556, "w": 778, "x": 556,
+    "y": 556, "z": 500,
+}
+
+
 def text_width_pt(text: str, font_pt: float, bold: bool = False) -> float:
-    scale = 1.05 if bold else 1.0
-    units = sum(_HELV_WIDTHS.get(ch, 556) for ch in text)
-    return units * font_pt * scale / 1000.0
+    widths = _HELV_BOLD_WIDTHS if bold else _HELV_WIDTHS
+    units = sum(widths.get(ch, 556) for ch in text)
+    return units * font_pt / 1000.0
+
+
+def mm_from_pt(font_pt: float) -> float:
+    return font_pt / MM_TO_PT
 
 
 def pdf_escape(text: str) -> str:
@@ -107,13 +136,13 @@ def pdf_y(y_top_mm: float) -> float:
     return pt(PAGE_H_MM - y_top_mm)
 
 
-def build_page_content(tag_id: int, label_upper: str, grid: list[str]) -> bytes:
+def build_page_content(tag_id: int, title: str, meta_label: str, grid: list[str]) -> bytes:
     assert len(grid) == 8 and all(len(row) == 8 for row in grid)
     cmds: list[str] = []
 
-    # Pure white card background (ensures clean 20.0 mm quiet zone).
+    # Pure white card background (ensures clean 20.0 mm quiet zone + 40.0 mm title band).
     cmds.append("1 1 1 rg")
-    cmds.append(f"{pt(CARD_X0):.4f} {pdf_y(CARD_Y1):.4f} {pt(CARD_SIZE_MM):.4f} {pt(CARD_SIZE_MM):.4f} re f")
+    cmds.append(f"{pt(CARD_X0):.4f} {pdf_y(CARD_Y1):.4f} {pt(CARD_W_MM):.4f} {pt(CARD_H_MM):.4f} re f")
 
     # Black 8x8 tag cells (each cell exactly 20.0 x 20.0 mm -> 160.0 x 160.0 mm).
     cmds.append("0 0 0 rg")
@@ -124,7 +153,7 @@ def build_page_content(tag_id: int, label_upper: str, grid: list[str]) -> bytes:
                 y_bot = TAG_Y0 + (r + 1) * CELL_MM
                 cmds.append(f"{pt(x):.4f} {pdf_y(y_bot):.4f} {pt(CELL_MM):.4f} {pt(CELL_MM):.4f} re f")
 
-    # Trim guide lines strictly ON the 200 x 200 mm card boundary (outside quiet zone).
+    # Trim guide lines strictly ON the 200 x 240 mm card boundary (outside quiet zone).
     cmds.append("0.533 0.533 0.533 RG")
     cmds.append(f"{pt(0.25):.4f} w")
     cmds.append(f"[{pt(2.0):.4f} {pt(1.5):.4f}] 0 d")
@@ -136,11 +165,11 @@ def build_page_content(tag_id: int, label_upper: str, grid: list[str]) -> bytes:
     cmds.append(f"{pt(CARD_X1):.4f} {pdf_y(CARD_Y0):.4f} m {pt(CARD_X1):.4f} {pdf_y(CARD_Y1):.4f} l S")
     cmds.append("[] 0 d")
 
-    # Center alignment ticks strictly outside the 200 x 200 mm card.
+    # Center alignment ticks strictly outside the 200 x 240 mm card.
     cmds.append("0 0 0 RG")
     cmds.append(f"{pt(0.3):.4f} w")
-    cmds.append(f"{pt(CENTER_X):.4f} {pdf_y(CARD_Y0 - 5.0):.4f} m {pt(CENTER_X):.4f} {pdf_y(CARD_Y0):.4f} l S")
-    cmds.append(f"{pt(CENTER_X):.4f} {pdf_y(CARD_Y1):.4f} m {pt(CENTER_X):.4f} {pdf_y(CARD_Y1 + 5.0):.4f} l S")
+    cmds.append(f"{pt(CENTER_X):.4f} {pdf_y(CARD_Y0 - 4.0):.4f} m {pt(CENTER_X):.4f} {pdf_y(CARD_Y0):.4f} l S")
+    cmds.append(f"{pt(CENTER_X):.4f} {pdf_y(CARD_Y1):.4f} m {pt(CENTER_X):.4f} {pdf_y(CARD_Y1 + 4.0):.4f} l S")
 
     def add_centered_text(text: str, y_top_mm: float, font_pt: float, bold: bool = False) -> None:
         font_name = "/F2" if bold else "/F1"
@@ -154,44 +183,47 @@ def build_page_content(tag_id: int, label_upper: str, grid: list[str]) -> bytes:
         y_pt = pdf_y(y_top_mm)
         cmds.append(f"0 0 0 rg BT {font_name} {font_pt:.2f} Tf {x_pt:.4f} {y_pt:.4f} Td ({pdf_escape(text)}) Tj ET")
 
+    # Large bold title inside trim card, strictly below 20.0 mm bottom quiet zone (y=195..215 mm).
+    add_centered_text(title, TITLE_BASELINE_Y, TITLE_FONT_PT, bold=True)
+
     # Top orientation & center alignment instruction (above card).
-    add_centered_text("^ TOP (RIM +20 mm above cut line) | CENTER x=105 mm ^", 17.5, 8.0, bold=False)
+    add_centered_text("^ TOP (RIM +20 mm above cut line) | CENTER x=105 mm ^", 9.0, 7.5, bold=False)
 
     # 100.0 mm scale verification bar (below cut line).
     bar_x0 = CENTER_X - 50.0  # 55.0 mm
     bar_x1 = CENTER_X + 50.0  # 155.0 mm
-    bar_y = 248.0
+    bar_y = 268.5
     cmds.append("0 0 0 RG")
     cmds.append(f"{pt(0.45):.4f} w")
     cmds.append(f"{pt(bar_x0):.4f} {pdf_y(bar_y):.4f} m {pt(bar_x1):.4f} {pdf_y(bar_y):.4f} l S")
     for mm_off in range(0, 101, 10):
         tx = bar_x0 + mm_off
         is_major = mm_off in (0, 50, 100)
-        tick_h = 4.0 if is_major else 2.5
+        tick_h = 3.5 if is_major else 2.2
         cmds.append(f"{pt(0.40 if is_major else 0.25):.4f} w")
         cmds.append(f"{pt(tx):.4f} {pdf_y(bar_y - tick_h):.4f} m {pt(tx):.4f} {pdf_y(bar_y):.4f} l S")
-    add_text_at("0", bar_x0, bar_y - 5.8, 7.5, bold=False)
-    add_text_at("50 mm", bar_x0 + 50.0, bar_y - 5.8, 7.5, bold=False)
-    add_text_at("100.0 mm", bar_x1, bar_y - 5.8, 7.5, bold=False)
+    add_text_at("0", bar_x0, 263.3, 7.0, bold=False)
+    add_text_at("50 mm", bar_x0 + 50.0, 263.3, 7.0, bold=False)
+    add_text_at("100.0 mm", bar_x1, 263.3, 7.0, bold=False)
 
     # Metadata & print/mount instructions (below scale bar).
-    add_centered_text(f"AprilTag 36h11 | ID {tag_id} - {label_upper}", 260.0, 11.0, bold=True)
+    add_centered_text(f"AprilTag 36h11 | ID {tag_id} - {meta_label}", 274.2, 9.0, bold=True)
     add_centered_text(
-        "tag_size (8x8 black square): 160.0 mm (20.0 mm/cell) | Trim card: 200 x 200 mm (Quiet zone: 20 mm)",
-        267.0,
-        8.5,
+        "tag_size (8x8 black square): 160.0 mm (20.0 mm/cell) | Trim card: 200 x 240 mm (Quiet zone: 20 mm)",
+        278.7,
+        7.5,
         bold=False,
     )
     add_centered_text(
         "PRINT AT 100% (ACTUAL SIZE) ON A4 - DO NOT FIT TO PAGE. Verify 100.0 mm bar & 160.0 mm square.",
-        273.0,
-        8.5,
+        282.7,
+        7.5,
         bold=False,
     )
     add_centered_text(
         "MOUNT: Center horizontally on 250 mm bin front; top cut line 20 mm below rim (tag center 120 mm below rim).",
-        279.0,
-        8.0,
+        286.7,
+        7.5,
         bold=False,
     )
 
@@ -212,8 +244,8 @@ def write_pdf(out_path: Path) -> None:
 
     page_ids: list[int] = []
     media_box = f"[0 0 {pt(PAGE_W_MM):.4f} {pt(PAGE_H_MM):.4f}]"
-    for tag_id, _slug, label_upper, grid in TAGS:
-        stream = build_page_content(tag_id, label_upper, grid)
+    for tag_id, _slug, title, meta_label, grid in TAGS:
+        stream = build_page_content(tag_id, title, meta_label, grid)
         content_obj = (
             f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")
             + stream
@@ -258,14 +290,14 @@ def xml_escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def write_svg(out_path: Path, tag_id: int, label_upper: str, grid: list[str]) -> None:
+def write_svg(out_path: Path, tag_id: int, title: str, meta_label: str, grid: list[str]) -> None:
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{PAGE_W_MM}mm" height="{PAGE_H_MM}mm" '
         f'viewBox="0 0 {PAGE_W_MM} {PAGE_H_MM}">',
         f'  <rect x="0" y="0" width="{PAGE_W_MM}" height="{PAGE_H_MM}" fill="#ffffff"/>',
-        f'  <!-- Trim card {CARD_SIZE_MM} x {CARD_SIZE_MM} mm (quiet zone {QUIET_MM} mm) -->',
-        f'  <rect x="{CARD_X0}" y="{CARD_Y0}" width="{CARD_SIZE_MM}" height="{CARD_SIZE_MM}" fill="#ffffff"/>',
+        f'  <!-- Trim card {CARD_W_MM} x {CARD_H_MM} mm (quiet zone {QUIET_MM} mm + title band {TITLE_BAND_MM} mm) -->',
+        f'  <rect x="{CARD_X0}" y="{CARD_Y0}" width="{CARD_W_MM}" height="{CARD_H_MM}" fill="#ffffff"/>',
         '  <!-- AprilTag 36h11 8x8 black square (160.0 x 160.0 mm, 20.0 mm/cell) -->',
         '  <g fill="#000000">',
     ]
@@ -277,6 +309,10 @@ def write_svg(out_path: Path, tag_id: int, label_upper: str, grid: list[str]) ->
                 lines.append(f'    <rect x="{x:.3f}" y="{y:.3f}" width="{CELL_MM:.3f}" height="{CELL_MM:.3f}"/>')
     lines.extend([
         "  </g>",
+        '  <!-- Large bold title inside trim card, strictly below 20.0 mm bottom quiet zone -->',
+        f'  <text x="{CENTER_X}" y="{TITLE_BASELINE_Y:.1f}" text-anchor="middle" '
+        f'font-family="Helvetica, Arial, sans-serif" font-size="{mm_from_pt(TITLE_FONT_PT):.2f}" '
+        f'font-weight="bold" fill="#000000">{xml_escape(title)}</text>',
         '  <!-- Cut guides strictly on trim boundary -->',
         '  <g stroke="#888888" stroke-width="0.25" stroke-dasharray="2,1.5" fill="none">',
         f'    <line x1="10" y1="{CARD_Y0}" x2="200" y2="{CARD_Y0}"/>',
@@ -286,36 +322,36 @@ def write_svg(out_path: Path, tag_id: int, label_upper: str, grid: list[str]) ->
         "  </g>",
         '  <!-- Center alignment ticks outside quiet zone -->',
         '  <g stroke="#000000" stroke-width="0.3" fill="none">',
-        f'    <line x1="{CENTER_X}" y1="{CARD_Y0 - 5.0}" x2="{CENTER_X}" y2="{CARD_Y0}"/>',
-        f'    <line x1="{CENTER_X}" y1="{CARD_Y1}" x2="{CENTER_X}" y2="{CARD_Y1 + 5.0}"/>',
+        f'    <line x1="{CENTER_X}" y1="{CARD_Y0 - 4.0}" x2="{CENTER_X}" y2="{CARD_Y0}"/>',
+        f'    <line x1="{CENTER_X}" y1="{CARD_Y1}" x2="{CENTER_X}" y2="{CARD_Y1 + 4.0}"/>',
         "  </g>",
-        f'  <text x="{CENTER_X}" y="17.5" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" '
-        'font-size="2.82" fill="#000000">^ TOP (RIM +20 mm above cut line) | CENTER x=105 mm ^</text>',
+        f'  <text x="{CENTER_X}" y="9.0" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" '
+        f'font-size="{mm_from_pt(7.5):.2f}" fill="#000000">^ TOP (RIM +20 mm above cut line) | CENTER x=105 mm ^</text>',
         '  <!-- 100.0 mm scale verification bar -->',
         '  <g stroke="#000000" fill="none">',
-        f'    <line x1="{CENTER_X - 50.0}" y1="248.0" x2="{CENTER_X + 50.0}" y2="248.0" stroke-width="0.45"/>',
+        f'    <line x1="{CENTER_X - 50.0}" y1="268.5" x2="{CENTER_X + 50.0}" y2="268.5" stroke-width="0.45"/>',
     ])
     for mm_off in range(0, 101, 10):
         tx = CENTER_X - 50.0 + mm_off
         is_major = mm_off in (0, 50, 100)
-        tick_h = 4.0 if is_major else 2.5
+        tick_h = 3.5 if is_major else 2.2
         sw = "0.40" if is_major else "0.25"
-        lines.append(f'    <line x1="{tx:.1f}" y1="{248.0 - tick_h:.1f}" x2="{tx:.1f}" y2="248.0" stroke-width="{sw}"/>')
+        lines.append(f'    <line x1="{tx:.1f}" y1="{268.5 - tick_h:.1f}" x2="{tx:.1f}" y2="268.5" stroke-width="{sw}"/>')
     lines.extend([
         "  </g>",
-        '  <g font-family="Helvetica, Arial, sans-serif" font-size="2.65" text-anchor="middle" fill="#000000">',
-        f'    <text x="{CENTER_X - 50.0}" y="242.2">0</text>',
-        f'    <text x="{CENTER_X}" y="242.2">50 mm</text>',
-        f'    <text x="{CENTER_X + 50.0}" y="242.2">100.0 mm</text>',
+        f'  <g font-family="Helvetica, Arial, sans-serif" font-size="{mm_from_pt(7.0):.2f}" text-anchor="middle" fill="#000000">',
+        f'    <text x="{CENTER_X - 50.0}" y="263.3">0</text>',
+        f'    <text x="{CENTER_X}" y="263.3">50 mm</text>',
+        f'    <text x="{CENTER_X + 50.0}" y="263.3">100.0 mm</text>',
         "  </g>",
         '  <g font-family="Helvetica, Arial, sans-serif" text-anchor="middle" fill="#000000">',
-        f'    <text x="{CENTER_X}" y="260.0" font-size="3.88" font-weight="bold">'
-        f'{xml_escape(f"AprilTag 36h11 | ID {tag_id} - {label_upper}")}</text>',
-        f'    <text x="{CENTER_X}" y="267.0" font-size="3.00">'
-        'tag_size (8x8 black square): 160.0 mm (20.0 mm/cell) | Trim card: 200 x 200 mm (Quiet zone: 20 mm)</text>',
-        f'    <text x="{CENTER_X}" y="273.0" font-size="3.00">'
+        f'    <text x="{CENTER_X}" y="274.2" font-size="{mm_from_pt(9.0):.2f}" font-weight="bold">'
+        f'{xml_escape(f"AprilTag 36h11 | ID {tag_id} - {meta_label}")}</text>',
+        f'    <text x="{CENTER_X}" y="278.7" font-size="{mm_from_pt(7.5):.2f}">'
+        'tag_size (8x8 black square): 160.0 mm (20.0 mm/cell) | Trim card: 200 x 240 mm (Quiet zone: 20 mm)</text>',
+        f'    <text x="{CENTER_X}" y="282.7" font-size="{mm_from_pt(7.5):.2f}">'
         f'{xml_escape("PRINT AT 100% (ACTUAL SIZE) ON A4 - DO NOT FIT TO PAGE. Verify 100.0 mm bar & 160.0 mm square.")}</text>',
-        f'    <text x="{CENTER_X}" y="279.0" font-size="2.82">'
+        f'    <text x="{CENTER_X}" y="286.7" font-size="{mm_from_pt(7.5):.2f}">'
         'MOUNT: Center horizontally on 250 mm bin front; top cut line 20 mm below rim (tag center 120 mm below rim).</text>',
         "  </g>",
         "</svg>",
@@ -333,9 +369,9 @@ def main() -> None:
     write_pdf(pdf_path)
     print(f"Wrote {pdf_path}")
 
-    for tag_id, slug, label_upper, grid in TAGS:
+    for tag_id, slug, title, meta_label, grid in TAGS:
         svg_path = out_dir / f"apriltag_36h11_id{tag_id}_{slug}.svg"
-        write_svg(svg_path, tag_id, label_upper, grid)
+        write_svg(svg_path, tag_id, title, meta_label, grid)
         print(f"Wrote {svg_path}")
 
 

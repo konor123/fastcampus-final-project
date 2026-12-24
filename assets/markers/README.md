@@ -6,10 +6,10 @@
 
 | 파일 | 내용 |
 |---|---|
-| `apriltag_36h11_id0_1_2_a4.pdf` | 3페이지 A4 인쇄용 통합 벡터 PDF (1페이지당 1개) |
-| `apriltag_36h11_id0_plastic.svg` | ID `0` (`plastic`) A4 벡터 SVG |
-| `apriltag_36h11_id1_can.svg` | ID `1` (`can`) A4 벡터 SVG |
-| `apriltag_36h11_id2_general.svg` | ID `2` (`general`) A4 벡터 SVG |
+| `apriltag_36h11_id0_1_2_a4.pdf` | 3페이지 A4 인쇄용 통합 벡터 PDF (1페이지당 1개, 하단 제목 `PET` / `CAN` / `OTHER`) |
+| `apriltag_36h11_id0_plastic.svg` | ID `0` (`plastic`, 하단 표기 `PET`) A4 벡터 SVG |
+| `apriltag_36h11_id1_can.svg` | ID `1` (`can`, 하단 표기 `CAN`) A4 벡터 SVG |
+| `apriltag_36h11_id2_general.svg` | ID `2` (`general`, 하단 표기 `OTHER`) A4 벡터 SVG |
 
 재생성 스크립트: `tools/generate_markers.py` (Python 3 표준 라이브러리만 사용)
 
@@ -18,8 +18,8 @@
 - 패밀리: `AprilTag 36h11` (공식 `AprilRobotics/apriltag-imgs` 정방향 비트 배열)
 - **검은 8×8 사각형 한 변 (`tag_size`): `160.0 mm` (`0.160 m`, 셀당 `20.0 mm`)**
 - 흰색 여백(Quiet zone): 사방 `20.0 mm`
-- 재단 카드 크기: **`200.0 × 200.0 mm`** (A4 폭 `210 mm` 중앙 정렬, 상하 여백 제거 시 `210 × 200 mm`로 그대로 사용 가능)
-- ID 매핑: `0` = `plastic`, `1` = `can`, `2` = `general`
+- 재단 카드 크기: **`200.0 × 240.0 mm`** (상단 `200 × 200 mm` AprilTag + 사방 `20 mm` 여백, 하단 `40 mm` 대형 제목 영역 `PET` / `CAN` / `OTHER`; A4 폭 `210 mm` 중앙 정렬)
+- ID 매핑: `0` = `plastic` (하단 표기 `PET`), `1` = `can` (하단 표기 `CAN`), `2` = `general` (하단 표기 `OTHER`)
 
 ## 인쇄 및 실측 확인
 
@@ -29,9 +29,9 @@
 
 ## 부착 위치 및 좌표 정합
 
-- 재단 시 점선(`200 × 200 mm`)을 따라 자르며, 안쪽 `20 mm` 흰색 여백에는 어떤 표시나 테이프 조각도 침범시키지 않는다.
+- 재단 시 점선(`200 × 240 mm`)을 따라 자르며, 검은 8×8 사각형 사방 `20 mm` 흰색 여백에는 어떤 표시나 테이프 조각도 침범시키지 않는다(하단 대형 제목은 이 여백 바깥인 아래 `40 mm` 영역에 배치됨).
 - 상단 `^ TOP` 방향을 위로 두고, 통 전면 가로 중앙에 맞춘다.
-- 상단 재단선을 통 림 아래 **`20 mm`** 에 맞추면,
+- 상단 재단선을 통 림 아래 **`20 mm`** 에 맞추면(상단 재단선–마커 중심 `100 mm` 유지),
   - **마커 중심은 림 아래 `120 mm`** (`0.120 m`)
   - **마커 표면에서 입구 중심까지의 수평 오프셋은 `125 mm`** (`0.125 m`, 얇은 플라스틱 통 기준)
 - 판이 휘지 않도록 평평하게 밀착해 고정한다.
