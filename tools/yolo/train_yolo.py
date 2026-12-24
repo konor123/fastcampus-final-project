@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -37,6 +38,34 @@ def resolve_split_images_dir(data_yaml: Path, cfg: dict[str, Any], split: str) -
     raw_p = Path(str(raw))
     target = raw_p if raw_p.is_absolute() else (base / raw_p).resolve()
     return target if target.is_dir() else None
+
+
+def prepare_ultralytics_data_yaml(
+    data_yaml: Path,
+    cfg: dict[str, Any],
+    runtime_dir: Path,
+    run_name: str,
+) -> tuple[Path, Path]:
+    cfg_path = cfg.get("path")
+    if cfg_path:
+        raw_root = Path(str(cfg_path)).expanduser()
+        if raw_root.is_absolute():
+            return data_yaml, raw_root.resolve()
+        resolved_root = (data_yaml.parent / raw_root).resolve()
+    else:
+        resolved_root = data_yaml.parent.resolve()
+
+    resolved_cfg = dict(cfg)
+    resolved_cfg["path"] = str(resolved_root)
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", run_name).strip("._-") or "run"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    resolved_yaml = runtime_dir / f".{safe_name}.data.resolved.yaml"
+    resolved_yaml.write_text(
+        yaml.safe_dump(resolved_cfg, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    return resolved_yaml, resolved_root
 
 
 def infer_labels_dir(images_dir: Path) -> Path:
@@ -85,6 +114,33 @@ def model_task_from_name(model_name: str) -> str:
     if "-seg" in stem or stem.endswith("seg"):
         return "segment"
     return "detect"
+
+
+def infer_model_task(model_name: str) -> str:
+    candidate = Path(model_name).expanduser()
+    if candidate.is_file():
+        known_tasks = {"detect", "segment", "classify", "pose", "obb"}
+        try:
+            ckpt = torch.load(str(candidate), map_location="cpu", weights_only=False)
+            if isinstance(ckpt, dict):
+                train_args = ckpt.get("train_args")
+                if isinstance(train_args, dict):
+                    t = train_args.get("task")
+                    if isinstance(t, str) and t.lower() in known_tasks:
+                        return t.lower()
+                ckpt_model = ckpt.get("model")
+                t = getattr(ckpt_model, "task", None)
+                if isinstance(t, str) and t.lower() in known_tasks:
+                    return t.lower()
+        except Exception:
+            pass
+        try:
+            t = YOLO(str(candidate)).task
+            if isinstance(t, str) and t.lower() in known_tasks:
+                return t.lower()
+        except Exception:
+            pass
+    return model_task_from_name(model_name)
 
 
 def cuda_preflight(device: str) -> dict[str, Any]:
@@ -225,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
 
     model_name = args.model or ("yolo11s-seg.pt" if task == "segment" else "yolo11s.pt")
     if not args.resume:
-        inferred_model_task = model_task_from_name(model_name)
+        inferred_model_task = infer_model_task(model_name)
         if inferred_model_task != task:
             print(
                 f"[error] 모델({model_name}, {inferred_model_task})과 데이터 라벨 형식({task})이 불일치합니다.",
@@ -245,8 +301,13 @@ def main(argv: list[str] | None = None) -> int:
     patience = 0 if args.smoke_test else args.patience
     exist_ok = bool(args.smoke_test)
 
+    project_dir = Path(args.project).expanduser().resolve()
+    effective_data_yaml, resolved_dataset_root = prepare_ultralytics_data_yaml(
+        data_yaml, cfg, project_dir, args.name
+    )
+
     train_kwargs: dict[str, Any] = {
-        "data": str(data_yaml),
+        "data": str(effective_data_yaml),
         "epochs": epochs,
         "imgsz": args.imgsz,
         "batch": batch,
@@ -264,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
         "hsv_v": 0.4,
         "mosaic": 1.0,
         "close_mosaic": 10,
-        "project": str(Path(args.project).expanduser().resolve()),
+        "project": str(project_dir),
         "name": args.name,
         "exist_ok": exist_ok,
     }
@@ -286,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_model = YOLO(str(val_target))
 
     val_metrics_raw = eval_model.val(
-        data=str(data_yaml),
+        data=str(effective_data_yaml),
         split="val",
         imgsz=args.imgsz,
         device=args.device,
@@ -300,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     test_metrics = None
     if resolve_split_images_dir(data_yaml, cfg, "test") is not None:
         test_metrics_raw = eval_model.val(
-            data=str(data_yaml),
+            data=str(effective_data_yaml),
             split="test",
             imgsz=args.imgsz,
             device=args.device,
@@ -323,6 +384,8 @@ def main(argv: list[str] | None = None) -> int:
         "model": model_name,
         "smoke_test": args.smoke_test,
         "data_yaml": str(data_yaml),
+        "resolved_data_yaml": str(effective_data_yaml),
+        "resolved_dataset_root": str(resolved_dataset_root),
         "save_dir": str(save_dir),
         "best_pt": str(best_pt) if best_pt.is_file() else None,
         "last_pt": str(last_pt) if last_pt.is_file() else None,

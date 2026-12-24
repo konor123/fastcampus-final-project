@@ -241,10 +241,20 @@ def parse_aihub_json(
             if img_path is None:
                 counters["missing_image"] += 1
                 continue
-            w_raw = im.get("width", im.get("WIDTH"))
-            h_raw = im.get("height", im.get("HEIGHT"))
+            # Prefer explicit pixel keys; AI-Hub IMAGE_INFO may store camera height in string "HEIGHT"
+            w_raw = im.get("IMAGE_WIDTH") or im.get("width")
+            h_raw = im.get("IMAGE_HEIGHT") or im.get("height")
+            if (w_raw is None or h_raw is None) and im.get("RESOLUTION"):
+                res = extract_resolution(im.get("RESOLUTION"))
+                if res:
+                    w_raw, h_raw = res
+            if w_raw is None and isinstance(im.get("WIDTH"), (int, float)):
+                w_raw = im.get("WIDTH")
+            if h_raw is None and isinstance(im.get("HEIGHT"), (int, float)):
+                h_raw = im.get("HEIGHT")
             w, h = image_size_fallback(img_path, float(w_raw) if w_raw else None, float(h_raw) if h_raw else None)
             items: list[dict[str, Any]] = []
+            has_skipped_box = False
             for ann in anns_by_img.get(iid, []):
                 label_cands = []
                 if ann.get("DETAILS"):
@@ -257,9 +267,61 @@ def parse_aihub_json(
                 if cid in cats:
                     label_cands.append(cats[cid])
 
-                seg = ann.get("segmentation") or ann.get("POLYGON") or ann.get("POINTS")
+                shape_type = str(ann.get("SHAPE_TYPE", ann.get("shape_type", ""))).upper()
                 pts = None
-                if isinstance(seg, list) and seg and isinstance(seg[0], list) and seg[0] and isinstance(seg[0][0], (int, float)):
+                if shape_type == "BOX":
+                    if not allow_bbox_as_rect:
+                        counters["box_only_skipped"] += 1
+                        has_skipped_box = True
+                        continue
+                    box_vals = None
+                    if ann.get("bbox") and len(ann["bbox"]) == 4:
+                        box_vals = ann["bbox"]
+                    else:
+                        raw_pts = ann.get("POINTS")
+                        if (
+                            isinstance(raw_pts, list)
+                            and len(raw_pts) == 1
+                            and isinstance(raw_pts[0], (list, tuple))
+                            and len(raw_pts[0]) == 4
+                        ):
+                            box_vals = raw_pts[0]
+                    if box_vals is not None:
+                        bx, by, bw, bh = [float(v) for v in box_vals]
+                        pts = normalize_points(
+                            [[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]], w, h
+                        )
+                        if pts:
+                            counters["bbox_converted_rect"] += 1
+                    if pts is None:
+                        counters["no_polygon_skipped"] += 1
+                        continue
+                    items.append({"labels": label_cands, "pts": pts})
+                    continue
+
+                seg = ann.get("segmentation") or ann.get("POLYGON") or ann.get("POINTS")
+                if isinstance(seg, dict):
+                    counters["rle_skipped"] += 1
+                    continue
+                if (
+                    isinstance(seg, list)
+                    and len(seg) >= 3
+                    and all(
+                        isinstance(p, (list, tuple))
+                        and len(p) == 2
+                        and isinstance(p[0], (int, float))
+                        and isinstance(p[1], (int, float))
+                        for p in seg[:3]
+                    )
+                ):
+                    pts = normalize_points(seg, w, h)
+                elif (
+                    isinstance(seg, list)
+                    and seg
+                    and isinstance(seg[0], (list, tuple))
+                    and seg[0]
+                    and isinstance(seg[0][0], (list, tuple))
+                ):
                     best_pts, best_area = None, 0.0
                     for poly in seg:
                         cand = normalize_points(poly, w, h)
@@ -268,11 +330,23 @@ def parse_aihub_json(
                             if area > best_area:
                                 best_area, best_pts = area, cand
                     pts = best_pts
-                elif seg is not None and not isinstance(seg, dict):
+                elif (
+                    isinstance(seg, list)
+                    and seg
+                    and isinstance(seg[0], (list, tuple))
+                    and len(seg[0]) >= 6
+                    and isinstance(seg[0][0], (int, float))
+                ):
+                    best_pts, best_area = None, 0.0
+                    for poly in seg:
+                        cand = normalize_points(poly, w, h)
+                        if cand:
+                            area = polygon_area_norm(cand)
+                            if area > best_area:
+                                best_area, best_pts = area, cand
+                    pts = best_pts
+                elif seg is not None:
                     pts = normalize_points(seg, w, h)
-                elif isinstance(seg, dict):
-                    counters["rle_skipped"] += 1
-                    continue
 
                 if pts is None and allow_bbox_as_rect and ann.get("bbox"):
                     bx, by, bw, bh = [float(v) for v in ann["bbox"]]
@@ -284,6 +358,10 @@ def parse_aihub_json(
                     continue
 
                 items.append({"labels": label_cands, "pts": pts})
+            if not allow_bbox_as_rect and has_skipped_box:
+                if items:
+                    counters["mixed_box_image_dropped"] += 1
+                continue
             records.append({"image_path": img_path, "width": w, "height": h, "items": items})
         return "format_a_coco_or_info", records, counters
 
@@ -297,6 +375,7 @@ def parse_aihub_json(
         res = extract_resolution(data.get("RESOLUTION"))
         w, h = image_size_fallback(img_path, res[0] if res else None, res[1] if res else None)
         items = []
+        has_skipped_box = False
         for b in data.get("Bounding", data.get("BOUNDING", [])):
             drawing = str(b.get("Drawing", b.get("DRAWING", ""))).upper()
             label_cands = [str(b.get("DETAILS", "")), str(b.get("CLASS", ""))]
@@ -316,6 +395,11 @@ def parse_aihub_json(
                         counters["bbox_converted_rect"] += 1
                 else:
                     counters["box_only_skipped"] += 1
+                    has_skipped_box = True
+        if not allow_bbox_as_rect and has_skipped_box:
+            if items:
+                counters["mixed_box_image_dropped"] += 1
+            return "format_b_bounding", records, counters
         records.append({"image_path": img_path, "width": w, "height": h, "items": items})
         return "format_b_bounding", records, counters
 
@@ -390,6 +474,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--exclude-labels", default="", help="학습에서 제외할 쉼표 구분 라벨 (예: 건전지,전지류)")
     parser.add_argument("--allow-bbox-as-rect", action="store_true", help="BOX 전용 항목을 4점 사각 폴리곤으로 변환")
     parser.add_argument("--max-per-class", type=int, default=0, help="클래스별 최대 이미지 수 샘플링 (0이면 제한 없음)")
+    parser.add_argument(
+        "--frame-burst-gap",
+        type=int,
+        default=15,
+        help="연속 프레임 버스트 묶음 최대 간격 (0이면 비활성)",
+    )
+    parser.add_argument(
+        "--max-per-burst",
+        type=int,
+        default=0,
+        help="동일 연속 프레임 버스트당 최대 유지 이미지 수 (0이면 제한 없음)",
+    )
     parser.add_argument("--resplit-stratified", default="0.70,0.15,0.15")
     parser.add_argument("--link-mode", choices=("symlink", "hardlink", "copy"), default="symlink")
     parser.add_argument("--portable-yaml", action="store_true")
@@ -464,6 +560,47 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
 
+    burst_re = re.compile(r"^.+@(?P<sess>.+)__(?P<frame>\d+)$")
+    sess_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in kept_recs:
+        m = burst_re.match(rec["base_stem"]) if args.frame_burst_gap > 0 else None
+        if m:
+            rec["frame_num"] = int(m.group("frame"))
+            sess_groups[m.group("sess")].append(rec)
+        else:
+            rec["frame_num"] = -1
+            rec["burst_key"] = rec["base_stem"]
+
+    for sess, s_recs in sess_groups.items():
+        s_recs.sort(key=lambda r: (r["frame_num"], r["image_path"].name))
+        burst_idx = 0
+        prev_frame: int | None = None
+        for rec in s_recs:
+            fnum = rec["frame_num"]
+            if prev_frame is not None and fnum - prev_frame > args.frame_burst_gap:
+                burst_idx += 1
+            rec["burst_key"] = f"{sess}#b{burst_idx}"
+            prev_frame = fnum
+
+    if args.max_per_burst and args.max_per_burst > 0:
+        burst_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for rec in kept_recs:
+            burst_map[rec["burst_key"]].append(rec)
+        burst_selected: list[dict[str, Any]] = []
+        for b_recs in burst_map.values():
+            b_recs.sort(key=lambda r: (r["frame_num"], r["image_path"].name))
+            nb = len(b_recs)
+            if nb <= args.max_per_burst:
+                burst_selected.extend(b_recs)
+            elif args.max_per_burst == 1:
+                burst_selected.append(b_recs[nb // 2])
+            else:
+                idxs = [round(i * (nb - 1) / (args.max_per_burst - 1)) for i in range(args.max_per_burst)]
+                for i in sorted(set(idxs)):
+                    burst_selected.append(b_recs[i])
+        counters["dropped_by_max_per_burst"] = len(kept_recs) - len(burst_selected)
+        kept_recs = burst_selected
+
     rng = random.Random(args.seed)
     if args.max_per_class and args.max_per_class > 0:
         selected: list[dict[str, Any]] = []
@@ -481,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
         counters["dropped_by_max_per_class"] = len(kept_recs) - len(selected)
         kept_recs = selected
 
-    # Group by (base_stem, sha256) to prevent leakage across splits
+    # Group by (base_stem, sha256, burst_key) to prevent leakage across splits
     n_items = len(kept_recs)
     parent = list(range(n_items))
 
@@ -498,8 +635,9 @@ def main(argv: list[str] | None = None) -> int:
 
     first_stem: dict[str, int] = {}
     first_sha: dict[str, int] = {}
+    first_burst: dict[str, int] = {}
     for idx, rec in enumerate(kept_recs):
-        st, sh = rec["base_stem"], rec["sha256"]
+        st, sh, bk = rec["base_stem"], rec["sha256"], rec["burst_key"]
         if st in first_stem:
             _union(idx, first_stem[st])
         else:
@@ -508,6 +646,10 @@ def main(argv: list[str] | None = None) -> int:
             _union(idx, first_sha[sh])
         else:
             first_sha[sh] = idx
+        if bk in first_burst:
+            _union(idx, first_burst[bk])
+        else:
+            first_burst[bk] = idx
 
     comp_map: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for idx, rec in enumerate(kept_recs):
@@ -598,7 +740,10 @@ def main(argv: list[str] | None = None) -> int:
         "detected_formats": dict(format_counts),
         "allow_bbox_as_rect": args.allow_bbox_as_rect,
         "exclude_labels": sorted(excludes),
+        "frame_burst_gap": args.frame_burst_gap,
+        "max_per_burst": args.max_per_burst,
         "max_per_class": args.max_per_class,
+        "unique_groups": len(comp_map),
         "resplit_stratified": args.resplit_stratified,
         "seed": args.seed,
         "written_counts": written_counts,

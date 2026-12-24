@@ -110,6 +110,7 @@ def collect_source_records(tag: str, ds_dir: Path) -> list[dict[str, Any]]:
                     "classes": tuple(sorted(cls_set)),
                     "group_stem": f"{tag}__{base_stem}",
                     "sha256": sha256_file(real_img),
+                    "orig_split": "val" if split == "valid" else split,
                 }
             )
     return records
@@ -120,6 +121,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source", action="append", required=True, help="tag=/path/to/dataset (반복 지정)")
     parser.add_argument("--output", required=True, help="통합 출력 디렉터리")
     parser.add_argument("--split", default="0.70,0.15,0.15", help="train,val,test 비율")
+    parser.add_argument(
+        "--preserve-source-splits",
+        action="store_true",
+        help="소스별 원본 split(train/val/test) 유지 (중복 컴포넌트는 train > val > test 우선순위로 단일 split 고정)",
+    )
     parser.add_argument("--link-mode", choices=("symlink", "hardlink", "copy"), default="symlink")
     parser.add_argument("--portable-yaml", action="store_true", help="data.yaml의 path를 '.'으로 저장")
     parser.add_argument("--seed", type=int, default=42)
@@ -180,47 +186,84 @@ def main(argv: list[str] | None = None) -> int:
     for idx, rec in enumerate(all_recs):
         comp_map[_find(idx)].append(rec)
 
-    strata: dict[tuple[str, tuple[str, ...]], list[list[dict[str, Any]]]] = defaultdict(list)
-    for grp in comp_map.values():
-        grp.sort(key=lambda r: (r["tag"], r["orig_name"]))
-        cls_u = tuple(sorted({c for r in grp for c in r["classes"]}))
-        strata[(grp[0]["tag"], cls_u)].append(grp)
-
-    rng = random.Random(args.seed)
     assigned: dict[str, list[dict[str, Any]]] = {"train": [], "val": [], "test": []}
     excluded: list[dict[str, Any]] = []
-    for skey in sorted(strata.keys()):
-        grps = strata[skey]
-        grps.sort(key=lambda g: (g[0]["tag"], g[0]["orig_name"]))
-        rng.shuffle(grps)
-        ng = len(grps)
-        n_val = round(ng * r_val)
-        n_test = round(ng * r_test)
-        if ng >= 3 and n_val + n_test >= ng:
-            n_val, n_test = 1, 1
-        elif ng == 2:
-            n_val, n_test = 1, 0
-        elif ng == 1:
-            n_val, n_test = 0, 0
-        n_train = max(0, ng - n_val - n_test)
-        for dst, part in (
-            ("train", grps[:n_train]),
-            ("val", grps[n_train : n_train + n_val]),
-            ("test", grps[n_train + n_val :]),
-        ):
-            for grp in part:
-                if dst == "train":
-                    seen_sha: set[str] = set()
-                    for rec in grp:
-                        if rec["sha256"] in seen_sha:
-                            excluded.append({"split": dst, "file": f"{rec['tag']}__{rec['orig_name']}", "reason": "train_dup_sha256"})
-                            continue
-                        seen_sha.add(rec["sha256"])
-                        assigned["train"].append(rec)
-                else:
-                    assigned[dst].append(grp[0])
-                    for rec in grp[1:]:
-                        excluded.append({"split": dst, "file": f"{rec['tag']}__{rec['orig_name']}", "reason": f"{dst}_group_extra_copy"})
+    if args.preserve_source_splits:
+        for grp in comp_map.values():
+            grp.sort(key=lambda r: (r["tag"], r["orig_name"]))
+            present = {r["orig_split"] for r in grp}
+            if "train" in present:
+                dst = "train"
+            elif "val" in present:
+                dst = "val"
+            else:
+                dst = "test"
+            kept_in_dst = [r for r in grp if r["orig_split"] == dst]
+            for r in grp:
+                if r["orig_split"] != dst:
+                    excluded.append(
+                        {
+                            "split": r["orig_split"],
+                            "file": f"{r['tag']}__{r['orig_name']}",
+                            "reason": f"cross_split_leak_to_{dst}",
+                        }
+                    )
+            if dst == "train":
+                seen_sha: set[str] = set()
+                for rec in kept_in_dst:
+                    if rec["sha256"] in seen_sha:
+                        excluded.append(
+                            {"split": dst, "file": f"{rec['tag']}__{rec['orig_name']}", "reason": "train_dup_sha256"}
+                        )
+                        continue
+                    seen_sha.add(rec["sha256"])
+                    assigned["train"].append(rec)
+            else:
+                assigned[dst].append(kept_in_dst[0])
+                for rec in kept_in_dst[1:]:
+                    excluded.append(
+                        {"split": dst, "file": f"{rec['tag']}__{rec['orig_name']}", "reason": f"{dst}_group_extra_copy"}
+                    )
+    else:
+        strata: dict[tuple[str, tuple[str, ...]], list[list[dict[str, Any]]]] = defaultdict(list)
+        for grp in comp_map.values():
+            grp.sort(key=lambda r: (r["tag"], r["orig_name"]))
+            cls_u = tuple(sorted({c for r in grp for c in r["classes"]}))
+            strata[(grp[0]["tag"], cls_u)].append(grp)
+
+        rng = random.Random(args.seed)
+        for skey in sorted(strata.keys()):
+            grps = strata[skey]
+            grps.sort(key=lambda g: (g[0]["tag"], g[0]["orig_name"]))
+            rng.shuffle(grps)
+            ng = len(grps)
+            n_val = round(ng * r_val)
+            n_test = round(ng * r_test)
+            if ng >= 3 and n_val + n_test >= ng:
+                n_val, n_test = 1, 1
+            elif ng == 2:
+                n_val, n_test = 1, 0
+            elif ng == 1:
+                n_val, n_test = 0, 0
+            n_train = max(0, ng - n_val - n_test)
+            for dst, part in (
+                ("train", grps[:n_train]),
+                ("val", grps[n_train : n_train + n_val]),
+                ("test", grps[n_train + n_val :]),
+            ):
+                for grp in part:
+                    if dst == "train":
+                        seen_sha = set()
+                        for rec in grp:
+                            if rec["sha256"] in seen_sha:
+                                excluded.append({"split": dst, "file": f"{rec['tag']}__{rec['orig_name']}", "reason": "train_dup_sha256"})
+                                continue
+                            seen_sha.add(rec["sha256"])
+                            assigned["train"].append(rec)
+                    else:
+                        assigned[dst].append(grp[0])
+                        for rec in grp[1:]:
+                            excluded.append({"split": dst, "file": f"{rec['tag']}__{rec['orig_name']}", "reason": f"{dst}_group_extra_copy"})
 
     written_counts: dict[str, int] = {}
     by_split_source: dict[str, dict[str, int]] = {}
@@ -282,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
         "output_dir": str(out_dir),
         "sources_input": source_counts,
         "split_ratio": args.split,
+        "preserve_source_splits": args.preserve_source_splits,
         "link_mode": args.link_mode,
         "portable_yaml": args.portable_yaml,
         "seed": args.seed,

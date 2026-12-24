@@ -57,42 +57,88 @@ PY="$HOME/.venvs/yolo-data-prep/bin/python"   # GCE 경량 전처리 venv (또�
 
 ## 3. 경로 2 — AI-Hub 국내 폐기물 변환·병합
 
-AI-Hub에서 **「재활용품 분류 및 선별 데이터」** 또는 **「생활 폐기물 이미지」**를 수동 다운로드해 압축을 푼 뒤 실행합니다. 세 가지 JSON 구조(COCO/`IMAGE_INFO`·`ANNOTATION_INFO`, `Bounding` `POLYGON`/`BOX`, LabelMe `shapes`)를 자동 판별합니다.
+AI-Hub 관련 데이터셋 키(2026-12-23 라이브 목록 기준):
+- `71362`: 재활용품 분류 및 선별 데이터 (우선 사용)
+- `140`: 생활 폐기물 이미지
+- `71385`: 생활폐기물 데이터 활용·환류
+
+### 3.1 `aihubshell` 설치 및 API 키 등록 (`home` PC WSL2)
+
+```bash
+mkdir -p "$HOME/.local/bin" "$HOME/.config/aihub" /mnt/d/aihub-staging
+chmod 700 "$HOME/.config/aihub"
+curl -fsSL https://api.aihub.or.kr/api/aihubshell.do -o "$HOME/.local/bin/aihubshell"
+sed -i 's/\r$//' "$HOME/.local/bin/aihubshell"
+chmod 755 "$HOME/.local/bin/aihubshell"
+```
+
+AI-Hub 웹에서 다운로드 승인 신청과 API 키 발급을 마친 뒤, 키를 셸 히스토리 없이 저장합니다:
+
+```bash
+mkdir -p ~/.config/aihub && chmod 700 ~/.config/aihub && read -rs -p "AIHUB_APIKEY: " k && echo && printf '%s\n' "$k" > ~/.config/aihub/api_key && chmod 600 ~/.config/aihub/api_key && unset k && echo "saved"
+```
+
+### 3.2 `71362` 선별 다운로드 (`filekey` 지정)
+
+`71362` 전체는 `1.5 TB`를 넘으므로 반드시 `-filekey`로 필요한 부분만 `/mnt/d/aihub-staging`에 내려받습니다.
+
+1. **라벨 선검사 (약 `33 MB`):** `VL_1.영상추출` 라벨 zip(`482535`–`482547`)만 먼저 받아 JSON 스키마(`POLYGON` 여부)와 클래스 분포를 확인합니다.
+   ```bash
+   cd /mnt/d/aihub-staging
+   export AIHUB_APIKEY="$(tr -d '\r\n' < ~/.config/aihub/api_key)"
+   aihubshell -mode d -datasetkey 71362 \
+     -filekey 482535,482536,482537,482538,482539,482540,482541,482542,482543,482544,482545,482546,482547
+   unset AIHUB_APIKEY
+   ```
+2. **핵심 4클래스 경량 다운로드 (`VS_1` + `VL_1`, 약 `9.6 GB`):**
+   - `can`: 철캔 `482507`/`482535` (`2 GB`), 알루미늄캔 `482508`/`482536` (`1 GB`)
+   - `plastic`: 무색 페트병 `482510`/`482538` (`2 GB`), 유색 페트병 `482511`/`482539` (`2 GB`)
+   - `general`: 종이 `482509`/`482537` (`1 GB`)
+   - `other` (유리병): 갈색 `482517`/`482545` (`509 MB`), 녹색 `482518`/`482546` (`523 MB`), 투명 `482519`/`482547` (`561 MB`)
+   - 선택적 OOD 검증용 (`VS_2` + `VL_2`, 추가 약 `2 GB`): 건전지 `482533`/`482561` (`1 GB`), 형광등 `482534`/`482562` (`1 GB`)
+
+### 3.3 변환 및 병합
+
+압축을 푼 뒤 실행합니다. 세 가지 JSON 구조(COCO/`IMAGE_INFO`·`ANNOTATION_INFO`, `Bounding` `POLYGON`/`BOX`, LabelMe `shapes`)를 자동 판별합니다. `71362`의 `IMAGE_INFO`는 `HEIGHT`에 촬영 높이를 문자열로 담으므로 픽셀 해상도(`IMAGE_WIDTH`/`IMAGE_HEIGHT`)를 우선 사용하며, `BOX`가 섞인 이미지는 기본 제외됩니다.
 
 ```bash
 "$PY" tools/yolo/convert_aihub_seg.py \
   --input /path/to/aihub_unpacked \
   --output ./datasets/aihub_4class_seg \
-  --exclude-labels 건전지,전지류 \
-  --max-per-class 1500 \
+  --frame-burst-gap 15 \
+  --max-per-burst 3 \
+  --max-per-class 1200 \
   --resplit-stratified 0.70,0.15,0.15 \
+  --link-mode hardlink --portable-yaml \
   --seed 42
 ```
+- `--frame-burst-gap`: 같은 촬영 세션(`@<session>__<frame>`)에서 지정 간격 이하의 연속 프레임을 한 버스트 그룹으로 묶어 분할 간 누수를 차단합니다(기본 `15`, `0`이면 비활성).
+- `--max-per-burst`: 동일 버스트당 균등 간격으로 유지할 최대 이미지 수입니다(클래스 상한 `--max-per-class`보다 먼저 적용).
 - OOD 보류 검증용 시편(예: 건전지)은 `--exclude-labels`로 학습에서 분리합니다.
 - `BOX` 전용 항목은 기본 제외됩니다(`--allow-bbox-as-rect` 명시 시에만 4점 사각 폴리곤 변환).
-- 기존 공개 데이터셋과 병합할 때는 `merge_seg_datasets.py --source aihub=./datasets/aihub_4class_seg ...`를 추가합니다.
+- 기존 공개 데이터셋과 병합할 때는 `merge_seg_datasets.py --source aihub=./datasets/aihub_4class_seg --preserve-source-splits ...`를 추가하면 각 소스의 기존 `train`/`val`/`test` 분할을 유지한 채 중복 컴포넌트만 `train > val > test` 우선순위로 고정합니다.
 
 ## 4. `home` PC로 이식 및 `YOLO11s-seg` 학습
 
-`home` PC에서 독립적으로 학습할 때는 `--link-mode copy --portable-yaml`로 이식형 패키지를 만들거나 `tar`로 묶어 복사(`rsync`/`sftp`)합니다.
+`home` PC에서 독립적으로 학습할 때는 `--link-mode copy --portable-yaml`로 이식형 패키지를 만들거나 `tar`로 묶어 복사(`rsync`/`sftp`)합니다. `train_yolo.py`는 `data.yaml`의 상대 `path`(예: `path: .`)를 원본 파일을 건드리지 않고 프로젝트 디렉터리의 임시 절대 경로 YAML(`.data.resolved.yaml`)로 자동 변환하며, 로컬 `.pt` 체크포인트 전달 시 내부 메타데이터로 태스크(`segment`/`detect`)를 자동 판별합니다.
 
 ```bash
 # 이식형 통합 예시 (다른 PC에서 심볼릭 링크 깨짐 방지)
 "$PY" tools/yolo/merge_seg_datasets.py \
   --source taco=./datasets/taco_4class_seg \
-  --source trashscan=./datasets/trashscan_v5_4class_seg \
+  --source aihub=./datasets/aihub_4class_seg \
   --output ./datasets/waste_4class_seg_portable \
   --link-mode copy --portable-yaml \
   --split 0.70,0.15,0.15 --seed 42
 
-# home PC WSL2에서 학습 실행
+# home PC WSL2에서 사전학습 가중치(best.pt)로부터 이어서 파인튜닝
 source "$HOME/yolo-rocm/env.sh"
 python tools/yolo/train_yolo.py \
-  --data ./datasets/taco_4class_seg_portable/data.yaml \
+  --data ./datasets/waste_4class_seg_portable/data.yaml \
   --task segment \
-  --model yolo11s-seg.pt \
+  --model ./runs/taco_4class_seg_homepc/weights/best.pt \
   --epochs 100 --batch 16 --imgsz 640 \
-  --name waste_4class_seg_homepc \
+  --name waste_4class_seg_aihub_ft \
   --export-onnx
 ```
 - 현장 D455F 탑뷰 시편(`plastic`, `can`, `general` 및 일부 OOD `other`) 촬영·라벨링 데이터는 `merge_seg_datasets.py --source field=...`로 합쳐 최종 파인튜닝합니다.
