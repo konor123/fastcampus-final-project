@@ -1,5 +1,5 @@
 {
-  "weights": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_v1/weights/best.pt",
+  "weights": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v2/weights/best.pt",
   "names": {
     "0": "pet",
     "1": "can",
@@ -9,182 +9,182 @@
   "splits": {
     "combined_val": {
       "box": {
-        "precision": 0.8184,
-        "recall": 0.7207,
-        "mAP50": 0.7763,
-        "mAP50_95": 0.7081,
+        "precision": 0.7789,
+        "recall": 0.7264,
+        "mAP50": 0.7564,
+        "mAP50_95": 0.6881,
         "per_class": {
           "pet": {
-            "precision": 0.9254,
-            "recall": 0.9179,
-            "AP50": 0.9536
+            "precision": 0.9218,
+            "recall": 0.9136,
+            "AP50": 0.9484
           },
           "can": {
-            "precision": 0.8939,
-            "recall": 0.8893,
-            "AP50": 0.9303
+            "precision": 0.8681,
+            "recall": 0.8856,
+            "AP50": 0.9178
           },
           "other": {
-            "precision": 0.6358,
-            "recall": 0.3547,
-            "AP50": 0.4449
+            "precision": 0.5468,
+            "recall": 0.38,
+            "AP50": 0.403
           }
         }
       },
       "seg": {
-        "precision": 0.8262,
-        "recall": 0.7208,
-        "mAP50": 0.7723,
-        "mAP50_95": 0.6875,
+        "precision": 0.7822,
+        "recall": 0.7279,
+        "mAP50": 0.7554,
+        "mAP50_95": 0.6732,
         "per_class": {
           "pet": {
-            "precision": 0.928,
-            "recall": 0.9183,
-            "AP50": 0.9558
+            "precision": 0.9247,
+            "recall": 0.9158,
+            "AP50": 0.9532
           },
           "can": {
-            "precision": 0.8999,
-            "recall": 0.8893,
-            "AP50": 0.9316
+            "precision": 0.8685,
+            "recall": 0.8856,
+            "AP50": 0.9185
           },
           "other": {
-            "precision": 0.6506,
-            "recall": 0.3547,
-            "AP50": 0.4295
+            "precision": 0.5534,
+            "recall": 0.3823,
+            "AP50": 0.3946
           }
         }
       }
     },
     "combined_test": {
       "box": {
-        "precision": 0.8064,
-        "recall": 0.763,
-        "mAP50": 0.7973,
-        "mAP50_95": 0.7228,
+        "precision": 0.8302,
+        "recall": 0.7414,
+        "mAP50": 0.7908,
+        "mAP50_95": 0.7115,
         "per_class": {
           "pet": {
-            "precision": 0.9301,
-            "recall": 0.914,
-            "AP50": 0.9519
+            "precision": 0.9295,
+            "recall": 0.9028,
+            "AP50": 0.9484
           },
           "can": {
-            "precision": 0.8373,
-            "recall": 0.8901,
-            "AP50": 0.9274
+            "precision": 0.8521,
+            "recall": 0.8684,
+            "AP50": 0.9068
           },
           "other": {
-            "precision": 0.6518,
-            "recall": 0.4848,
-            "AP50": 0.5125
+            "precision": 0.709,
+            "recall": 0.453,
+            "AP50": 0.5171
           }
         }
       },
       "seg": {
-        "precision": 0.8085,
-        "recall": 0.7674,
-        "mAP50": 0.7957,
-        "mAP50_95": 0.7037,
+        "precision": 0.8298,
+        "recall": 0.742,
+        "mAP50": 0.7837,
+        "mAP50_95": 0.6923,
         "per_class": {
           "pet": {
-            "precision": 0.9337,
-            "recall": 0.9178,
-            "AP50": 0.9528
+            "precision": 0.9332,
+            "recall": 0.9065,
+            "AP50": 0.9478
           },
           "can": {
-            "precision": 0.8374,
-            "recall": 0.8904,
-            "AP50": 0.9327
+            "precision": 0.8514,
+            "recall": 0.8684,
+            "AP50": 0.9063
           },
           "other": {
-            "precision": 0.6545,
-            "recall": 0.4939,
-            "AP50": 0.5017
+            "precision": 0.7047,
+            "recall": 0.4512,
+            "AP50": 0.497
           }
         }
       }
     },
     "taco_test": {
       "box": {
-        "precision": 0.6233,
-        "recall": 0.477,
-        "mAP50": 0.5266,
-        "mAP50_95": 0.4322,
+        "precision": 0.5356,
+        "recall": 0.479,
+        "mAP50": 0.4572,
+        "mAP50_95": 0.3653,
         "per_class": {
           "pet": {
-            "precision": 0.6156,
-            "recall": 0.557,
-            "AP50": 0.5945
+            "precision": 0.5221,
+            "recall": 0.4988,
+            "AP50": 0.5081
           },
           "can": {
-            "precision": 0.5281,
+            "precision": 0.4293,
             "recall": 0.4412,
-            "AP50": 0.4492
+            "AP50": 0.3278
           },
           "other": {
-            "precision": 0.7264,
-            "recall": 0.4329,
-            "AP50": 0.536
+            "precision": 0.6553,
+            "recall": 0.497,
+            "AP50": 0.5358
           }
         }
       },
       "seg": {
-        "precision": 0.6327,
-        "recall": 0.4862,
-        "mAP50": 0.5329,
-        "mAP50_95": 0.3979,
+        "precision": 0.5517,
+        "recall": 0.4716,
+        "mAP50": 0.4527,
+        "mAP50_95": 0.3411,
         "per_class": {
           "pet": {
-            "precision": 0.6406,
-            "recall": 0.5814,
-            "AP50": 0.6093
+            "precision": 0.5435,
+            "recall": 0.4919,
+            "AP50": 0.5173
           },
           "can": {
-            "precision": 0.527,
-            "recall": 0.4412,
-            "AP50": 0.4639
+            "precision": 0.4393,
+            "recall": 0.438,
+            "AP50": 0.3258
           },
           "other": {
-            "precision": 0.7303,
-            "recall": 0.436,
-            "AP50": 0.5256
+            "precision": 0.6723,
+            "recall": 0.4848,
+            "AP50": 0.515
           }
         }
       }
     },
     "pbc_test": {
       "box": {
-        "precision": 0.9499,
-        "recall": 0.9406,
-        "mAP50": 0.971,
-        "mAP50_95": 0.9205,
+        "precision": 0.948,
+        "recall": 0.9367,
+        "mAP50": 0.9649,
+        "mAP50_95": 0.9106,
         "per_class": {
           "pet": {
-            "precision": 0.9785,
-            "recall": 0.9329,
-            "AP50": 0.9734
+            "precision": 0.9724,
+            "recall": 0.9363,
+            "AP50": 0.9718
           },
           "can": {
-            "precision": 0.9212,
-            "recall": 0.9483,
-            "AP50": 0.9686
+            "precision": 0.9235,
+            "recall": 0.9371,
+            "AP50": 0.9579
           }
         }
       },
       "seg": {
-        "precision": 0.9509,
-        "recall": 0.9416,
-        "mAP50": 0.9716,
-        "mAP50_95": 0.9177,
+        "precision": 0.949,
+        "recall": 0.9377,
+        "mAP50": 0.9636,
+        "mAP50_95": 0.9056,
         "per_class": {
           "pet": {
-            "precision": 0.9807,
-            "recall": 0.9349,
-            "AP50": 0.9747
+            "precision": 0.9745,
+            "recall": 0.9383,
+            "AP50": 0.9723
           },
           "can": {
-            "precision": 0.9212,
-            "recall": 0.9483,
-            "AP50": 0.9686
+            "precision": 0.9235,
+            "recall": 0.9371,
+            "AP50": 0.9549
           }
         }
       }
@@ -193,25 +193,25 @@
   "glass_ood": {
     "val": {
       "count": 14,
-      "pet_fp_ge_025": 4,
-      "pet_fp_rate_ge_025": 0.2857,
+      "pet_fp_ge_025": 6,
+      "pet_fp_rate_ge_025": 0.4286,
       "pet_fp_ge_075": 0,
       "pet_fp_rate_ge_075": 0.0,
       "any_ge_025": 13,
-      "any_ge_075": 1,
-      "any_rate_ge_075": 0.0714,
-      "max_pet_conf_median": 0.0,
+      "any_ge_075": 2,
+      "any_rate_ge_075": 0.1429,
+      "max_pet_conf_median": 0.1938,
       "fp75_samples": [],
       "glass_only": {
         "count": 12,
-        "pet_fp_ge_025": 3,
-        "pet_fp_rate_ge_025": 0.25,
+        "pet_fp_ge_025": 5,
+        "pet_fp_rate_ge_025": 0.4167,
         "pet_fp_ge_075": 0,
         "pet_fp_rate_ge_075": 0.0,
         "any_ge_025": 11,
-        "any_ge_075": 1,
-        "any_rate_ge_075": 0.0833,
-        "max_pet_conf_median": 0.0,
+        "any_ge_075": 2,
+        "any_rate_ge_075": 0.1667,
+        "max_pet_conf_median": 0.1938,
         "fp75_samples": []
       },
       "glass_with_pet": {
@@ -223,24 +223,24 @@
         "any_ge_025": 2,
         "any_ge_075": 0,
         "any_rate_ge_075": 0.0,
-        "max_pet_conf_median": 0.359,
+        "max_pet_conf_median": 0.2526,
         "fp75_samples": []
       }
     },
     "test": {
       "count": 60,
-      "pet_fp_ge_025": 27,
-      "pet_fp_rate_ge_025": 0.45,
-      "pet_fp_ge_075": 12,
-      "pet_fp_rate_ge_075": 0.2,
-      "any_ge_025": 50,
-      "any_ge_075": 15,
-      "any_rate_ge_075": 0.25,
-      "max_pet_conf_median": 0.1666,
+      "pet_fp_ge_025": 24,
+      "pet_fp_rate_ge_025": 0.4,
+      "pet_fp_ge_075": 13,
+      "pet_fp_rate_ge_075": 0.2167,
+      "any_ge_025": 51,
+      "any_ge_075": 18,
+      "any_rate_ge_075": 0.3,
+      "max_pet_conf_median": 0.0,
       "fp75_samples": [
         {
           "file": "batch_1__000048.jpg",
-          "pet_conf": 0.9288,
+          "pet_conf": 0.8874,
           "cats": [
             "Clear plastic bottle",
             "Drink carton",
@@ -252,14 +252,14 @@
         },
         {
           "file": "batch_3__IMG_5042.jpg",
-          "pet_conf": 0.8558,
+          "pet_conf": 0.8319,
           "cats": [
             "Glass bottle"
           ]
         },
         {
           "file": "batch_6__000078.jpg",
-          "pet_conf": 0.7734,
+          "pet_conf": 0.83,
           "cats": [
             "Aerosol",
             "Clear plastic bottle",
@@ -268,14 +268,14 @@
         },
         {
           "file": "batch_1__000006.jpg",
-          "pet_conf": 0.9142,
+          "pet_conf": 0.9125,
           "cats": [
             "Glass bottle"
           ]
         },
         {
           "file": "batch_6__000076.jpg",
-          "pet_conf": 0.9317,
+          "pet_conf": 0.9221,
           "cats": [
             "Clear plastic bottle",
             "Glass bottle",
@@ -283,15 +283,25 @@
           ]
         },
         {
+          "file": "batch_6__000055.jpg",
+          "pet_conf": 0.7939,
+          "cats": [
+            "Clear plastic bottle",
+            "Glass bottle",
+            "Other plastic wrapper",
+            "Unlabeled litter"
+          ]
+        },
+        {
           "file": "batch_12__000068.jpg",
-          "pet_conf": 0.9188,
+          "pet_conf": 0.8812,
           "cats": [
             "Glass bottle"
           ]
         },
         {
           "file": "batch_10__000011.jpg",
-          "pet_conf": 0.874,
+          "pet_conf": 0.8563,
           "cats": [
             "Crisp packet",
             "Glass bottle",
@@ -302,25 +312,15 @@
           ]
         },
         {
-          "file": "batch_3__IMG_4941.jpg",
-          "pet_conf": 0.9156,
+          "file": "batch_5__000027.jpg",
+          "pet_conf": 0.7825,
           "cats": [
-            "Cigarette",
-            "Clear plastic bottle",
-            "Glass bottle",
-            "Normal paper",
-            "Other plastic",
-            "Other plastic wrapper",
-            "Paper bag",
-            "Plastic straw",
-            "Pop tab",
-            "Shoe",
-            "Unlabeled litter"
+            "Glass bottle"
           ]
         },
         {
           "file": "batch_9__000097.jpg",
-          "pet_conf": 0.7776,
+          "pet_conf": 0.8422,
           "cats": [
             "Glass bottle",
             "Metal bottle cap"
@@ -328,14 +328,14 @@
         },
         {
           "file": "batch_14__000038.jpg",
-          "pet_conf": 0.9158,
+          "pet_conf": 0.9065,
           "cats": [
             "Glass bottle"
           ]
         },
         {
           "file": "batch_15__000004.jpg",
-          "pet_conf": 0.8883,
+          "pet_conf": 0.8888,
           "cats": [
             "Glass bottle",
             "Other plastic"
@@ -343,7 +343,7 @@
         },
         {
           "file": "batch_2__000024.jpg",
-          "pet_conf": 0.8451,
+          "pet_conf": 0.8832,
           "cats": [
             "Glass bottle",
             "Metal bottle cap"
@@ -352,39 +352,39 @@
       ],
       "glass_only": {
         "count": 47,
-        "pet_fp_ge_025": 18,
-        "pet_fp_rate_ge_025": 0.383,
-        "pet_fp_ge_075": 8,
-        "pet_fp_rate_ge_075": 0.1702,
-        "any_ge_025": 39,
-        "any_ge_075": 11,
-        "any_rate_ge_075": 0.234,
-        "max_pet_conf_median": 0.1033,
+        "pet_fp_ge_025": 16,
+        "pet_fp_rate_ge_025": 0.3404,
+        "pet_fp_ge_075": 9,
+        "pet_fp_rate_ge_075": 0.1915,
+        "any_ge_025": 40,
+        "any_ge_075": 13,
+        "any_rate_ge_075": 0.2766,
+        "max_pet_conf_median": 0.0,
         "fp75_samples": [
           {
             "file": "batch_3__IMG_5042.jpg",
-            "pet_conf": 0.8558,
+            "pet_conf": 0.8319,
             "cats": [
               "Glass bottle"
             ]
           },
           {
             "file": "batch_1__000006.jpg",
-            "pet_conf": 0.9142,
+            "pet_conf": 0.9125,
             "cats": [
               "Glass bottle"
             ]
           },
           {
             "file": "batch_12__000068.jpg",
-            "pet_conf": 0.9188,
+            "pet_conf": 0.8812,
             "cats": [
               "Glass bottle"
             ]
           },
           {
             "file": "batch_10__000011.jpg",
-            "pet_conf": 0.874,
+            "pet_conf": 0.8563,
             "cats": [
               "Crisp packet",
               "Glass bottle",
@@ -395,8 +395,15 @@
             ]
           },
           {
+            "file": "batch_5__000027.jpg",
+            "pet_conf": 0.7825,
+            "cats": [
+              "Glass bottle"
+            ]
+          },
+          {
             "file": "batch_9__000097.jpg",
-            "pet_conf": 0.7776,
+            "pet_conf": 0.8422,
             "cats": [
               "Glass bottle",
               "Metal bottle cap"
@@ -404,14 +411,14 @@
           },
           {
             "file": "batch_14__000038.jpg",
-            "pet_conf": 0.9158,
+            "pet_conf": 0.9065,
             "cats": [
               "Glass bottle"
             ]
           },
           {
             "file": "batch_15__000004.jpg",
-            "pet_conf": 0.8883,
+            "pet_conf": 0.8888,
             "cats": [
               "Glass bottle",
               "Other plastic"
@@ -419,7 +426,7 @@
           },
           {
             "file": "batch_2__000024.jpg",
-            "pet_conf": 0.8451,
+            "pet_conf": 0.8832,
             "cats": [
               "Glass bottle",
               "Metal bottle cap"
@@ -429,18 +436,18 @@
       },
       "glass_with_pet": {
         "count": 13,
-        "pet_fp_ge_025": 9,
-        "pet_fp_rate_ge_025": 0.6923,
+        "pet_fp_ge_025": 8,
+        "pet_fp_rate_ge_025": 0.6154,
         "pet_fp_ge_075": 4,
         "pet_fp_rate_ge_075": 0.3077,
         "any_ge_025": 11,
-        "any_ge_075": 4,
-        "any_rate_ge_075": 0.3077,
-        "max_pet_conf_median": 0.634,
+        "any_ge_075": 5,
+        "any_rate_ge_075": 0.3846,
+        "max_pet_conf_median": 0.3782,
         "fp75_samples": [
           {
             "file": "batch_1__000048.jpg",
-            "pet_conf": 0.9288,
+            "pet_conf": 0.8874,
             "cats": [
               "Clear plastic bottle",
               "Drink carton",
@@ -452,7 +459,7 @@
           },
           {
             "file": "batch_6__000078.jpg",
-            "pet_conf": 0.7734,
+            "pet_conf": 0.83,
             "cats": [
               "Aerosol",
               "Clear plastic bottle",
@@ -461,7 +468,7 @@
           },
           {
             "file": "batch_6__000076.jpg",
-            "pet_conf": 0.9317,
+            "pet_conf": 0.9221,
             "cats": [
               "Clear plastic bottle",
               "Glass bottle",
@@ -469,19 +476,12 @@
             ]
           },
           {
-            "file": "batch_3__IMG_4941.jpg",
-            "pet_conf": 0.9156,
+            "file": "batch_6__000055.jpg",
+            "pet_conf": 0.7939,
             "cats": [
-              "Cigarette",
               "Clear plastic bottle",
               "Glass bottle",
-              "Normal paper",
-              "Other plastic",
               "Other plastic wrapper",
-              "Paper bag",
-              "Plastic straw",
-              "Pop tab",
-              "Shoe",
               "Unlabeled litter"
             ]
           }
@@ -490,18 +490,18 @@
     },
     "glass_other": {
       "count": 21,
-      "pet_fp_ge_025": 4,
-      "pet_fp_rate_ge_025": 0.1905,
+      "pet_fp_ge_025": 3,
+      "pet_fp_rate_ge_025": 0.1429,
       "pet_fp_ge_075": 1,
       "pet_fp_rate_ge_075": 0.0476,
-      "any_ge_025": 19,
-      "any_ge_075": 8,
-      "any_rate_ge_075": 0.381,
+      "any_ge_025": 20,
+      "any_ge_075": 11,
+      "any_rate_ge_075": 0.5238,
       "max_pet_conf_median": 0.0,
       "fp75_samples": [
         {
           "file": "batch_1__000035.jpg",
-          "pet_conf": 0.9432,
+          "pet_conf": 0.9455,
           "cats": [
             "Glass cup",
             "Other plastic bottle"
@@ -514,26 +514,26 @@
         "pet_fp_rate_ge_025": 0.1053,
         "pet_fp_ge_075": 0,
         "pet_fp_rate_ge_075": 0.0,
-        "any_ge_025": 17,
-        "any_ge_075": 7,
-        "any_rate_ge_075": 0.3684,
+        "any_ge_025": 18,
+        "any_ge_075": 10,
+        "any_rate_ge_075": 0.5263,
         "max_pet_conf_median": 0.0,
         "fp75_samples": []
       },
       "glass_with_pet": {
         "count": 2,
-        "pet_fp_ge_025": 2,
-        "pet_fp_rate_ge_025": 1.0,
+        "pet_fp_ge_025": 1,
+        "pet_fp_rate_ge_025": 0.5,
         "pet_fp_ge_075": 1,
         "pet_fp_rate_ge_075": 0.5,
         "any_ge_025": 2,
         "any_ge_075": 1,
         "any_rate_ge_075": 0.5,
-        "max_pet_conf_median": 0.6268,
+        "max_pet_conf_median": 0.4728,
         "fp75_samples": [
           {
             "file": "batch_1__000035.jpg",
-            "pet_conf": 0.9432,
+            "pet_conf": 0.9455,
             "cats": [
               "Glass cup",
               "Other plastic bottle"

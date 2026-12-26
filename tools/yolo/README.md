@@ -68,8 +68,17 @@ PY=/home/umm/.venvs/final-project-yolo/bin/python
 ```bash
 "$PY" tools/yolo/prepare_field_captures.py \
   --input ./datasets/field_captures \
-  --output ./datasets/field_3class_draft \
-  --empty-bg ./datasets/field_captures/<date>/<empty_frame>/raw_color.png
+  --output ./datasets/field_3class_v2 \
+  --empty-bg ./datasets/field_captures/<date>/<empty_frame>/raw_color.png \
+  --roi 160,0,1200,680 --burst-gap-sec 3.0 --val-per-class 2,2,3
+
+# 검수 완료된 field_train + 실제 빈 작업대 Copy-Paste + 1단계 리플레이 병합
+"$PY" tools/yolo/build_field_mix.py \
+  --field-dir ./datasets/field_3class_v2 \
+  --empty-bg ./datasets/field_captures/<date>/<empty_frame>/raw_color.png \
+  --stage1-dir ./datasets/waste_3class_seg_v1 \
+  --output ./datasets/waste_3class_field_ft_v2 \
+  --field-repeat 3 --empty-repeat 6 --paste-count 120 --replay-train 480 --replay-val 120
 ```
 
 (향후 `home` PC 복귀 시 `convert_aihub_seg.py --schema 3class`로 AI-Hub `71362`도 3클래스 스키마로 바로 변환해 병합할 수 있습니다.)
