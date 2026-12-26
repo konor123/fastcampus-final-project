@@ -1,6 +1,78 @@
 # YOLO 학습 파이프라인 (`tools/yolo`)
 
-`PLAN.md` 4.3절 기준 **4클래스(`0: plastic`, `1: can`, `2: general`, `3: other`) `YOLO11s-seg`** 전환 및 2클래스 베이스라인 학습용 도구 모음입니다.
+기본 스키마는 인쇄 AprilTag 마커(`ID 0: PET`, `ID 1: CAN`, `ID 2: OTHER`)와 일치하는 **3클래스(`0: pet`, `1: can`, `2: other`) `YOLO11s-seg`**(`imgsz=640`)입니다. 기존 4클래스(`taco4`, `convert_aihub_seg.py --schema 4class`) 및 2클래스 베이스라인 옵션도 함께 지원합니다.
+
+## 0. 3클래스(`pet`, `can`, `other`) 1단계 구축 및 2단계 현장 파인튜닝
+
+```bash
+PY=/home/umm/.venvs/final-project-yolo/bin/python
+
+# 1) 공식 TACO 3클래스 변환 + 유리 장면 95장 완전 격리(OOD 평가셋)
+"$PY" tools/yolo/convert_coco_seg.py \
+  --input ./datasets/taco_raw \
+  --output ./datasets/taco_3class_seg \
+  --preset taco3 \
+  --exclude-images-with-categories "Glass bottle,Broken glass,Glass cup,Glass jar" \
+  --export-excluded-dir ./datasets/taco_glass_ood_eval \
+  --max-empty-ratio 0.15 --link-mode hardlink --seed 42
+
+# 2) plastic-bottle-and-can bbox -> SAM2.1-b 마스크 변환(엄격 QC, 실패 시 이미지 전체 격리)
+"$PY" tools/yolo/bbox_to_sam2_seg.py \
+  --input ./datasets/plastic-bottle-and-can-prepared \
+  --output ./datasets/pbc_3class_seg \
+  --sam-model sam2.1_b.pt --min-box-iou 0.75 --min-raster-iou 0.97 \
+  --link-mode hardlink --portable-yaml --seed 42
+
+# 3) TRAIN 전용 3클래스 공통 배경 랜덤 Copy-Paste 합성(브레드보드 격자 포함)
+"$PY" tools/yolo/build_shared_bg_paste.py \
+  --source taco=./datasets/taco_3class_split \
+  --source pbc=./datasets/pbc_3class_seg \
+  --output ./datasets/shared_bg_paste_train \
+  --num-images 900 --weights 0.35,0.30,0.35 --seed 42
+
+# 4) 누수 없는 통합 병합 (학습용 data.yaml에서 test 키 제외)
+"$PY" tools/yolo/merge_seg_datasets.py \
+  --schema 3class \
+  --source taco=./datasets/taco_3class_split \
+  --source pbc=./datasets/pbc_3class_seg \
+  --source paste=./datasets/shared_bg_paste_train \
+  --max-source-train pbc=1850 \
+  --preserve-source-splits --omit-test-in-yaml \
+  --link-mode hardlink --portable-yaml \
+  --output ./datasets/waste_3class_seg_v1 --seed 42
+
+# 5) YOLO11s-seg 3클래스 학습 (AdamW, cosine LR, 80 epoch)
+"$PY" tools/yolo/train_yolo.py \
+  --data ./datasets/waste_3class_seg_v1/data.yaml \
+  --task segment --model yolo11s-seg.pt --imgsz 640 \
+  --epochs 80 --patience 20 --batch 12 --workers 4 --device 0 --seed 42 \
+  --optimizer AdamW --lr0 0.001 --cos-lr \
+  --degrees 45.0 --flipud 0.5 --fliplr 0.5 --copy-paste 0.10 --erasing 0.0 \
+  --mosaic 0.5 --close-mosaic 15 --hsv-h 0.015 --hsv-s 0.4 --hsv-v 0.3 \
+  --scale 0.35 --mixup 0.0 --skip-test --export-onnx \
+  --project ./runs --name waste_3class_seg_v1
+
+# 6) 동결 후 소스별 분리 평가 + 유리병 단독 OOD 감사 + ONNX 검증
+"$PY" tools/yolo/eval_3class_breakdown.py \
+  --weights ./runs/waste_3class_seg_v1/weights/best.pt \
+  --onnx ./runs/waste_3class_seg_v1/weights/best.onnx \
+  --combined ./datasets/waste_3class_seg_v1 \
+  --source-test taco=./datasets/taco_3class_split \
+  --source-test pbc=./datasets/pbc_3class_seg \
+  --glass-ood ./datasets/taco_glass_ood_eval \
+  --imgsz 640 --device 0 --output ./runs/waste_3class_seg_v1/eval_breakdown.json
+```
+
+대시보드에서 D455F 현장 시편(PET/CAN/OTHER 각 30–60장)을 수집한 뒤에는 `prepare_field_captures.py`로 시편·세션 단위 그룹 분할 초안을 만들고 마스크 오버레이를 육안 검수한 다음, 1단계 리플레이 `75%` + 현장 `25%` 비율로 병합해 저학습률(`--epochs 10 --patience 4 --optimizer AdamW --lr0 0.0001 --cos-lr`) 파인튜닝합니다.
+
+```bash
+"$PY" tools/yolo/prepare_field_captures.py \
+  --input ./datasets/field_captures \
+  --output ./datasets/field_3class_draft \
+  --empty-bg ./datasets/field_captures/<date>/<empty_frame>/raw_color.png
+```
+
+(향후 `home` PC 복귀 시 `convert_aihub_seg.py --schema 3class`로 AI-Hub `71362`도 3클래스 스키마로 바로 변환해 병합할 수 있습니다.)
 
 ## 1. 환경 구축
 

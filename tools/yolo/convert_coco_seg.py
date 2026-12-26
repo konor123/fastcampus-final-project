@@ -15,10 +15,67 @@ from typing import Any
 
 import yaml
 
+TARGET_3CLASS: dict[int, str] = {0: "pet", 1: "can", 2: "other"}
 TARGET_4CLASS: dict[int, str] = {0: "plastic", 1: "can", 2: "general", 3: "other"}
 TARGET_NAME_TO_ID = {v: k for k, v in TARGET_4CLASS.items()}
 
+PRESET_SCHEMAS: dict[str, dict[int, str]] = {
+    "taco3": TARGET_3CLASS,
+    "taco4": TARGET_4CLASS,
+    "trashscan4": TARGET_4CLASS,
+}
+
 PRESET_MAPS: dict[str, dict[str, str]] = {
+    "taco3": {
+        # 0: pet (PET bottles only; glass & cups excluded)
+        "Clear plastic bottle": "pet",
+        "Other plastic bottle": "pet",
+        # 1: can (beverage/food metal cans only)
+        "Drink can": "can",
+        "Food Can": "can",
+        # 2: other (bin 2 general/other waste: paper, wrappers, films, cups, cartons, containers, styrofoam, etc.)
+        "Aluminium foil": "other",
+        "Aluminium blister pack": "other",
+        "Carded blister pack": "other",
+        "Toilet tube": "other",
+        "Other carton": "other",
+        "Egg carton": "other",
+        "Drink carton": "other",
+        "Corrugated carton": "other",
+        "Meal carton": "other",
+        "Pizza box": "other",
+        "Paper cup": "other",
+        "Disposable plastic cup": "other",
+        "Foam cup": "other",
+        "Other plastic cup": "other",
+        "Plastic lid": "other",
+        "Metal lid": "other",
+        "Other plastic": "other",
+        "Magazine paper": "other",
+        "Tissues": "other",
+        "Wrapping paper": "other",
+        "Normal paper": "other",
+        "Paper bag": "other",
+        "Plastified paper bag": "other",
+        "Plastic film": "other",
+        "Six pack rings": "other",
+        "Garbage bag": "other",
+        "Other plastic wrapper": "other",
+        "Single-use carrier bag": "other",
+        "Polypropylene bag": "other",
+        "Crisp packet": "other",
+        "Spread tub": "other",
+        "Tupperware": "other",
+        "Disposable food container": "other",
+        "Foam food container": "other",
+        "Other plastic container": "other",
+        "Plastic glooves": "other",
+        "Plastic utensils": "other",
+        "Squeezable tube": "other",
+        "Plastic straw": "other",
+        "Paper straw": "other",
+        "Styrofoam piece": "other",
+    },
     "taco4": {
         "Clear plastic bottle": "plastic",
         "Other plastic bottle": "plastic",
@@ -224,8 +281,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="COCO instance-segmentation 데이터를 YOLO-seg 형식으로 검사/변환")
     parser.add_argument("--input", required=True, help="COCO 데이터셋 루트 디렉터리")
     parser.add_argument("--output", default=None, help="YOLO-seg 출력 디렉터리 (--inspect-only 시 생략 가능)")
-    parser.add_argument("--preset", choices=("taco4", "trashscan4", "raw"), default="raw")
+    parser.add_argument("--preset", choices=("taco3", "taco4", "trashscan4", "raw"), default="raw")
     parser.add_argument("--class-map", default=None, help="추가/덮어쓰기 매핑 (JSON 파일 또는 k=v,k2=v2)")
+    parser.add_argument(
+        "--exclude-images-with-categories",
+        default="",
+        help="해당 카테고리가 1건이라도 포함된 이미지 전체를 학습셋에서 격리(쉼표 구분)",
+    )
+    parser.add_argument(
+        "--export-excluded-dir",
+        default=None,
+        help="격리된 이미지와 glass_ood_manifest.json을 저장할 디렉터리",
+    )
     parser.add_argument("--max-empty-ratio", type=float, default=0.15, help="배경(빈 라벨) 유지 최대 비율 (-1이면 전체 유지)")
     parser.add_argument("--link-mode", choices=("symlink", "hardlink", "copy"), default="symlink")
     parser.add_argument("--portable-yaml", action="store_true", help="data.yaml의 path를 '.'으로 저장")
@@ -258,9 +325,19 @@ def main(argv: list[str] | None = None) -> int:
         target_to_id = {norm_key(n): i for i, n in enumerate(all_raw_names)}
         alias_map = {norm_key(n): norm_key(n) for n in all_raw_names}
     else:
-        schema_names = dict(TARGET_4CLASS)
-        target_to_id = dict(TARGET_NAME_TO_ID)
+        schema_names = dict(PRESET_SCHEMAS.get(args.preset, TARGET_4CLASS))
+        target_to_id = {v: k for k, v in schema_names.items()}
         alias_map = load_class_map(args.preset, args.class_map)
+
+    exclude_img_cats = {
+        norm_key(c) for c in args.exclude_images_with_categories.split(",") if c.strip()
+    }
+    excluded_dir = Path(args.export_excluded_dir).expanduser().resolve() if args.export_excluded_dir else None
+    excluded_img_records: list[dict[str, Any]] = []
+    if excluded_dir is not None:
+        (excluded_dir / "images").mkdir(parents=True, exist_ok=True)
+        (excluded_dir / "labels_raw").mkdir(parents=True, exist_ok=True)
+    excluded_used_names: set[str] = set()
 
     stats_skipped: Counter[str] = Counter()
     mapped_instances: Counter[str] = Counter()
@@ -294,7 +371,42 @@ def main(argv: list[str] | None = None) -> int:
 
             lines: list[str] = []
             cls_in_img: set[str] = set()
-            for ann in anns_by_img.get(img_id, []):
+            img_anns = anns_by_img.get(img_id, [])
+            raw_cat_names_in_img = [cats.get(int(a["category_id"]), str(a["category_id"])) for a in img_anns]
+            if exclude_img_cats and any(norm_key(cn) in exclude_img_cats for cn in raw_cat_names_in_img):
+                stats_skipped["image_quarantined_excluded_cat"] += 1
+                if excluded_dir is not None:
+                    safe_stem = Path(im["file_name"]).as_posix().replace("/", "__")
+                    ex_name = f"{Path(safe_stem).stem}{src_path.suffix.lower()}"
+                    if ex_name in excluded_used_names:
+                        p = Path(ex_name)
+                        idx = 1
+                        while f"{p.stem}_{idx}{p.suffix}" in excluded_used_names:
+                            idx += 1
+                        ex_name = f"{p.stem}_{idx}{p.suffix}"
+                    excluded_used_names.add(ex_name)
+                    link_or_copy(src_path, excluded_dir / "images" / ex_name, args.link_mode)
+                    raw_objs = []
+                    for a, cn in zip(img_anns, raw_cat_names_in_img):
+                        raw_objs.append({"category": cn, "bbox": a.get("bbox"), "segmentation": a.get("segmentation")})
+                    (excluded_dir / "labels_raw" / f"{Path(ex_name).stem}.json").write_text(
+                        json.dumps({"image": ex_name, "width": w, "height": h, "objects": raw_objs}, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    excluded_img_records.append(
+                        {
+                            "file": ex_name,
+                            "orig_file_name": im["file_name"],
+                            "split_src": split_name,
+                            "width": int(w),
+                            "height": int(h),
+                            "categories": sorted(set(raw_cat_names_in_img)),
+                            "has_glass_bottle": any(norm_key(cn) == "glass bottle" for cn in raw_cat_names_in_img),
+                        }
+                    )
+                continue
+
+            for ann in img_anns:
                 raw_cname = cats.get(int(ann["category_id"]), str(ann["category_id"]))
                 mapped_name = alias_map.get(norm_key(raw_cname))
                 if mapped_name is None or mapped_name not in target_to_id:
@@ -392,6 +504,35 @@ def main(argv: list[str] | None = None) -> int:
     }
     report_path = out_dir / "convert_report.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    if excluded_dir is not None:
+        bottle_recs = sorted([r for r in excluded_img_records if r["has_glass_bottle"]], key=lambda r: r["file"])
+        other_glass_recs = sorted([r for r in excluded_img_records if not r["has_glass_bottle"]], key=lambda r: r["file"])
+        ex_rng = random.Random(args.seed)
+        ex_rng.shuffle(bottle_recs)
+        n_val_gb = 14 if len(bottle_recs) >= 74 else max(1, round(len(bottle_recs) * 0.19)) if bottle_recs else 0
+        for idx, rec in enumerate(bottle_recs):
+            rec["ood_split"] = "val" if idx < n_val_gb else "test"
+        for rec in other_glass_recs:
+            rec["ood_split"] = "glass_other"
+        manifest = {
+            "seed": args.seed,
+            "excluded_categories": sorted(exclude_img_cats),
+            "total_images": len(excluded_img_records),
+            "glass_bottle_total": len(bottle_recs),
+            "glass_bottle_val": sum(1 for r in bottle_recs if r["ood_split"] == "val"),
+            "glass_bottle_test": sum(1 for r in bottle_recs if r["ood_split"] == "test"),
+            "glass_other_total": len(other_glass_recs),
+            "images": bottle_recs + other_glass_recs,
+        }
+        (excluded_dir / "glass_ood_manifest.json").write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        print(
+            f"[coco2seg] quarantined={len(excluded_img_records)} "
+            f"(glass_bottle={len(bottle_recs)}: val={manifest['glass_bottle_val']}, test={manifest['glass_bottle_test']}) -> {excluded_dir}"
+        )
+
     print(f"[coco2seg] preset={args.preset} written={split_written} mapped_instances={dict(mapped_instances)}")
     print(f"[coco2seg] skipped={dict(stats_skipped)}")
     print(f"[coco2seg] report saved: {report_path}")

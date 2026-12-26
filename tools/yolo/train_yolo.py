@@ -245,6 +245,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--export-onnx", action="store_true", help="학습 후 best.pt를 ONNX로 내보내기")
     parser.add_argument("--resume", action="store_true", help="지정한 --model 체크포인트에서 학습 재개")
     parser.add_argument("--lr0", type=float, default=None, help="초기 학습률 (선택)")
+    parser.add_argument("--optimizer", default="auto", help="옵티마이저 (auto, AdamW, SGD 등)")
+    parser.add_argument("--cos-lr", action="store_true", help="코사인 학습률 스케줄 사용")
+    parser.add_argument("--degrees", type=float, default=15.0)
+    parser.add_argument("--fliplr", type=float, default=0.5)
+    parser.add_argument("--flipud", type=float, default=0.2)
+    parser.add_argument("--hsv-h", type=float, default=0.015)
+    parser.add_argument("--hsv-s", type=float, default=0.5)
+    parser.add_argument("--hsv-v", type=float, default=0.4)
+    parser.add_argument("--scale", type=float, default=0.5)
+    parser.add_argument("--mosaic", type=float, default=1.0)
+    parser.add_argument("--close-mosaic", type=int, default=10)
+    parser.add_argument("--copy-paste", type=float, default=0.0)
+    parser.add_argument("--erasing", type=float, default=0.0)
+    parser.add_argument("--mixup", type=float, default=0.0)
+    parser.add_argument("--skip-test", action="store_true", help="학습 후 test split 자동 평가 건너뜀(검증 동결 원칙)")
     parser.add_argument("--no-amp", action="store_true", help="AMP 비활성화 (ROCm MIOpen 이슈 시 fp32 학습)")
     return parser
 
@@ -317,14 +332,20 @@ def main(argv: list[str] | None = None) -> int:
         "seed": args.seed,
         "deterministic": True,
         "amp": not args.no_amp,
-        "degrees": 15.0,
-        "fliplr": 0.5,
-        "flipud": 0.2,
-        "hsv_h": 0.015,
-        "hsv_s": 0.5,
-        "hsv_v": 0.4,
-        "mosaic": 1.0,
-        "close_mosaic": 10,
+        "optimizer": args.optimizer,
+        "cos_lr": bool(args.cos_lr),
+        "degrees": args.degrees,
+        "fliplr": args.fliplr,
+        "flipud": args.flipud,
+        "hsv_h": args.hsv_h,
+        "hsv_s": args.hsv_s,
+        "hsv_v": args.hsv_v,
+        "scale": args.scale,
+        "mosaic": args.mosaic,
+        "close_mosaic": args.close_mosaic,
+        "copy_paste": args.copy_paste,
+        "erasing": args.erasing,
+        "mixup": args.mixup,
         "project": str(project_dir),
         "name": args.name,
         "exist_ok": exist_ok,
@@ -359,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     val_metrics = extract_metrics(val_metrics_raw, names, task)
 
     test_metrics = None
-    if resolve_split_images_dir(data_yaml, cfg, "test") is not None:
+    if not args.skip_test and resolve_split_images_dir(data_yaml, cfg, "test") is not None:
         test_metrics_raw = eval_model.val(
             data=str(effective_data_yaml),
             split="test",

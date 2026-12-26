@@ -17,7 +17,9 @@ from typing import Any
 import yaml
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+TARGET_3CLASS: dict[int, str] = {0: "pet", 1: "can", 2: "other"}
 TARGET_4CLASS: dict[int, str] = {0: "plastic", 1: "can", 2: "general", 3: "other"}
+SCHEMAS: dict[str, dict[int, str]] = {"3class": TARGET_3CLASS, "4class": TARGET_4CLASS}
 
 
 def load_names(cfg: dict[str, Any]) -> dict[int, str]:
@@ -63,14 +65,25 @@ def link_or_copy(src: Path, dst: Path, mode: str) -> None:
         raise ValueError(f"지원하지 않는 link-mode: {mode}")
 
 
-def collect_source_records(tag: str, ds_dir: Path) -> list[dict[str, Any]]:
+def detect_schema_from_source(ds_dir: Path) -> str:
+    data_yaml = ds_dir / "data.yaml"
+    if not data_yaml.is_file():
+        return "4class"
+    cfg = yaml.safe_load(data_yaml.read_text(encoding="utf-8")) or {}
+    names = load_names(cfg)
+    if names == TARGET_3CLASS:
+        return "3class"
+    return "4class"
+
+
+def collect_source_records(tag: str, ds_dir: Path, target_schema: dict[int, str]) -> list[dict[str, Any]]:
     data_yaml = ds_dir / "data.yaml"
     if not data_yaml.is_file():
         raise FileNotFoundError(f"[{tag}] data.yaml이 없습니다: {data_yaml}")
     cfg = yaml.safe_load(data_yaml.read_text(encoding="utf-8")) or {}
     names = load_names(cfg)
-    if names != TARGET_4CLASS:
-        raise ValueError(f"[{tag}] 4클래스 스키마 불일치: expected={TARGET_4CLASS}, got={names}")
+    if names != target_schema:
+        raise ValueError(f"[{tag}] 스키마 불일치: expected={target_schema}, got={names}")
 
     records: list[dict[str, Any]] = []
     seen_real: set[Path] = set()
@@ -96,9 +109,9 @@ def collect_source_records(tag: str, ds_dir: Path) -> list[dict[str, Any]]:
                 if len(toks) < 7 or len(toks) % 2 != 1:
                     raise ValueError(f"[{tag}] polygon이 아닌 라벨 발견: {lbl_path} ({len(toks)} tokens)")
                 cid = int(toks[0])
-                if cid not in TARGET_4CLASS:
+                if cid not in target_schema:
                     raise ValueError(f"[{tag}] 잘못된 클래스 ID {cid}: {lbl_path}")
-                cls_set.add(TARGET_4CLASS[cid])
+                cls_set.add(target_schema[cid])
 
             base_stem = img_path.stem.split(".rf.", 1)[0]
             records.append(
@@ -116,9 +129,25 @@ def collect_source_records(tag: str, ds_dir: Path) -> list[dict[str, Any]]:
     return records
 
 
+def parse_max_source_train(specs: list[str]) -> dict[str, int]:
+    limits: dict[str, int] = {}
+    for spec in specs:
+        if "=" not in spec:
+            raise ValueError(f"--max-source-train 형식 오류 (tag=N 필요): {spec}")
+        tag, n_str = spec.split("=", 1)
+        n = int(n_str.strip())
+        if n < 0:
+            raise ValueError(f"--max-source-train 값은 0 이상이어야 합니다: {spec}")
+        limits[tag.strip()] = n
+    return limits
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="다수 YOLO-seg 4클래스 데이터셋 누수 없는 통합 병합기")
+    parser = argparse.ArgumentParser(description="다수 YOLO-seg 3/4클래스 데이터셋 누수 없는 통합 병합기")
     parser.add_argument("--source", action="append", required=True, help="tag=/path/to/dataset (반복 지정)")
+    parser.add_argument("--schema", choices=("auto", "3class", "4class"), default="auto", help="출력 스키마")
+    parser.add_argument("--max-source-train", action="append", default=[], help="tag=N 형식으로 소스별 train 최대 이미지 수 제한")
+    parser.add_argument("--omit-test-in-yaml", action="store_true", help="학습용 data.yaml에서 test 키 제외(data_with_test.yaml 별도 저장)")
     parser.add_argument("--output", required=True, help="통합 출력 디렉터리")
     parser.add_argument("--split", default="0.70,0.15,0.15", help="train,val,test 비율")
     parser.add_argument(
@@ -138,16 +167,53 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     _, r_val, r_test = parse_split_ratios(args.split)
 
-    all_recs: list[dict[str, Any]] = []
-    source_counts: dict[str, int] = {}
+    parsed_sources: list[tuple[str, Path]] = []
     for spec in args.source:
         if "=" not in spec:
             raise ValueError(f"--source 형식 오류 (tag=/path 필요): {spec}")
         tag, path_str = spec.split("=", 1)
-        tag = tag.strip()
-        ds_dir = Path(path_str.strip()).expanduser().resolve()
-        recs = collect_source_records(tag, ds_dir)
+        parsed_sources.append((tag.strip(), Path(path_str.strip()).expanduser().resolve()))
+
+    selected_schema = detect_schema_from_source(parsed_sources[0][1]) if args.schema == "auto" else args.schema
+    target_schema = SCHEMAS[selected_schema]
+    train_limits = parse_max_source_train(args.max_source_train)
+
+    all_recs: list[dict[str, Any]] = []
+    source_counts: dict[str, int] = {}
+    capped_train_dropped: dict[str, int] = {}
+    rng_cap = random.Random(args.seed)
+    for tag, ds_dir in parsed_sources:
+        recs = collect_source_records(tag, ds_dir, target_schema)
         source_counts[tag] = len(recs)
+        if tag in train_limits:
+            train_recs = [r for r in recs if r["orig_split"] == "train"]
+            non_train_recs = [r for r in recs if r["orig_split"] != "train"]
+            cap = train_limits[tag]
+            if len(train_recs) > cap:
+                train_recs_sorted = sorted(train_recs, key=lambda r: r["orig_name"])
+                rng_cap.shuffle(train_recs_sorted)
+                # Keep deterministic stratified mix by class set when capping
+                by_cls: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
+                for r in train_recs_sorted:
+                    by_cls[r["classes"]].append(r)
+                total_tr = len(train_recs_sorted)
+                kept_tr: list[dict[str, Any]] = []
+                for ck in sorted(by_cls.keys()):
+                    grp = by_cls[ck]
+                    k_take = round(cap * len(grp) / max(1, total_tr))
+                    kept_tr.extend(grp[:k_take])
+                if len(kept_tr) < cap:
+                    used_set = {r["src_img"] for r in kept_tr}
+                    for r in train_recs_sorted:
+                        if len(kept_tr) >= cap:
+                            break
+                        if r["src_img"] not in used_set:
+                            kept_tr.append(r)
+                            used_set.add(r["src_img"])
+                elif len(kept_tr) > cap:
+                    kept_tr = kept_tr[:cap]
+                capped_train_dropped[tag] = len(train_recs) - len(kept_tr)
+                recs = kept_tr + non_train_recs
         all_recs.extend(recs)
 
     if not all_recs:
@@ -300,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
             if not rec["lines"]:
                 empty_c += 1
             for ln in rec["lines"]:
-                ci_inst[TARGET_4CLASS[int(ln.split()[0])]] += 1
+                ci_inst[target_schema[int(ln.split()[0])]] += 1
             for cn in rec["classes"]:
                 ci_img[cn] += 1
 
@@ -314,16 +380,28 @@ def main(argv: list[str] | None = None) -> int:
         "path": "." if args.portable_yaml else str(out_dir),
         "train": "train/images",
         "val": "val/images" if "val" in written_counts else "train/images",
-        "nc": len(TARGET_4CLASS),
-        "names": TARGET_4CLASS,
+        "nc": len(target_schema),
+        "names": target_schema,
     }
     if "test" in written_counts:
-        data_yaml["test"] = "test/images"
+        full_yaml = dict(data_yaml)
+        full_yaml["test"] = "test/images"
+        if args.omit_test_in_yaml:
+            (out_dir / "data_with_test.yaml").write_text(
+                yaml.safe_dump(full_yaml, sort_keys=False, allow_unicode=True), encoding="utf-8"
+            )
+        else:
+            data_yaml["test"] = "test/images"
     (out_dir / "data.yaml").write_text(yaml.safe_dump(data_yaml, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
     manifest = {
         "output_dir": str(out_dir),
+        "schema": selected_schema,
+        "names": target_schema,
         "sources_input": source_counts,
+        "max_source_train": train_limits,
+        "capped_train_dropped": capped_train_dropped,
+        "omit_test_in_yaml": args.omit_test_in_yaml,
         "split_ratio": args.split,
         "preserve_source_splits": args.preserve_source_splits,
         "link_mode": args.link_mode,

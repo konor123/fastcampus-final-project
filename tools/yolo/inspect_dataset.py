@@ -22,7 +22,46 @@ COORD_TOL = 1e-4
 
 SCHEMAS: dict[str, dict[int, str]] = {
     "2class": {0: "plastic", 1: "can"},
+    "3class": {0: "pet", 1: "can", 2: "other"},
     "4class": {0: "plastic", 1: "can", 2: "general", 3: "other"},
+}
+
+ALIASES_3CLASS: dict[str, str] = {
+    "pet": "pet",
+    "pet bottle": "pet",
+    "plastic bottle": "pet",
+    "plastic bottles": "pet",
+    "water bottle": "pet",
+    "clear bottle": "pet",
+    "bottle": "pet",
+    "plastic": "pet",
+    "can": "can",
+    "cans": "can",
+    "metal can": "can",
+    "aluminum can": "can",
+    "aluminium can": "can",
+    "soda can": "can",
+    "tin can": "can",
+    "drink can": "can",
+    "beverage can": "can",
+    "beer can": "can",
+    "other": "other",
+    "general": "other",
+    "general waste": "other",
+    "trash": "other",
+    "rubbish": "other",
+    "garbage": "other",
+    "non recyclable": "other",
+    "paper": "other",
+    "cardboard": "other",
+    "wrapper": "other",
+    "plastic wrapper": "other",
+    "plastic film": "other",
+    "tissue": "other",
+    "sponge": "other",
+    "styrofoam": "other",
+    "cup": "other",
+    "misc": "other",
 }
 
 DEFAULT_ALIASES: dict[str, str] = {
@@ -287,7 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("dataset", help="데이터셋 디렉터리 또는 data.yaml 경로")
     parser.add_argument("--report", default=None, help="JSON 리포트 출력 경로 (기본: <dataset_dir>/dataset_report.json)")
     parser.add_argument("--prepare-out", default=None, help="정규화된 심볼릭 링크 데이터셋 출력 디렉터리")
-    parser.add_argument("--schema", choices=("auto", "2class", "4class"), default="auto", help="출력 클래스 스키마")
+    parser.add_argument("--schema", choices=("auto", "2class", "3class", "4class"), default="auto", help="출력 클래스 스키마")
     parser.add_argument("--class-map", default=None, help="클래스 매핑 (src=dst,src2=dst2 또는 JSON 경로)")
     parser.add_argument("--dedup-splits", action="store_true", help="--prepare-out 시 split 간 스템/SHA256 중복을 val/test에서 제거")
     parser.add_argument("--drop-unmapped", action="store_true", help="미매핑 클래스 라벨을 오류 대신 제외")
@@ -317,24 +356,36 @@ def main(argv: list[str] | None = None) -> int:
 
     yaml_cfg = yaml.safe_load(data_yaml.read_text(encoding="utf-8")) or {}
     raw_names = load_names(yaml_cfg)
-    alias_map = parse_class_map_arg(args.class_map)
+
+    if args.schema == "3class" or (args.schema == "auto" and raw_names == SCHEMAS["3class"]):
+        selected_schema = "3class"
+        alias_map = dict(ALIASES_3CLASS)
+        if args.class_map:
+            alias_map.update(parse_class_map_arg(args.class_map))
+    else:
+        alias_map = parse_class_map_arg(args.class_map)
+        selected_schema = args.schema
 
     class_mapping: dict[int, tuple[str, str | None]] = {}
     unmapped_classes: list[dict[str, Any]] = []
     mapped_targets: set[str] = set()
+    allowed_targets = set(SCHEMAS[selected_schema].values()) if selected_schema in SCHEMAS else {"plastic", "can", "general", "other"}
     for cid, cname in sorted(raw_names.items()):
         mapped = alias_map.get(norm_name(cname))
-        if mapped in {"plastic", "can", "general", "other"}:
+        if mapped in allowed_targets:
             class_mapping[cid] = (cname, mapped)
             mapped_targets.add(mapped)
         else:
             class_mapping[cid] = (cname, None)
             unmapped_classes.append({"id": cid, "name": cname})
 
-    if args.schema == "auto":
-        selected_schema = "4class" if ({"general", "other"} & mapped_targets) else "2class"
-    else:
-        selected_schema = args.schema
+    if args.schema == "auto" and selected_schema == "auto":
+        if "pet" in mapped_targets:
+            selected_schema = "3class"
+        elif {"general", "other"} & mapped_targets:
+            selected_schema = "4class"
+        else:
+            selected_schema = "2class"
 
     schema_names = SCHEMAS[selected_schema]
     target_name_to_id = {v: k for k, v in schema_names.items()}
@@ -467,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
         }
 
     task_type, recommended_model = determine_task_type(total_formats)
-    is_two_class_baseline = not ({"general", "other"} & mapped_targets)
+    is_two_class_baseline = selected_schema == "2class" and not ({"general", "other"} & mapped_targets)
 
     report: dict[str, Any] = {
         "dataset_dir": str(dataset_dir),

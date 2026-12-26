@@ -1,0 +1,113 @@
+{
+  "completed_at_utc": "2026-12-26T07:26:03.533601+00:00",
+  "task": "segment",
+  "detected_label_format": "segment",
+  "model": "yolo11s-seg.pt",
+  "smoke_test": false,
+  "data_yaml": "/home/umm/orca-workspace/projects/final-project/datasets/waste_3class_seg_v1/data.yaml",
+  "resolved_data_yaml": "/home/umm/orca-workspace/projects/final-project/runs/.waste_3class_seg_v1.data.resolved.yaml",
+  "resolved_dataset_root": "/home/umm/orca-workspace/projects/final-project/datasets/waste_3class_seg_v1",
+  "save_dir": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_v1",
+  "best_pt": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_v1/weights/best.pt",
+  "last_pt": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_v1/weights/last.pt",
+  "onnx_path": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_v1/weights/best.onnx",
+  "hyperparameters": {
+    "data": "/home/umm/orca-workspace/projects/final-project/runs/.waste_3class_seg_v1.data.resolved.yaml",
+    "epochs": 80,
+    "imgsz": 640,
+    "batch": 12,
+    "device": "0",
+    "workers": 4,
+    "patience": 20,
+    "seed": 42,
+    "deterministic": true,
+    "amp": true,
+    "optimizer": "AdamW",
+    "cos_lr": true,
+    "degrees": 45.0,
+    "fliplr": 0.5,
+    "flipud": 0.5,
+    "hsv_h": 0.015,
+    "hsv_s": 0.4,
+    "hsv_v": 0.3,
+    "scale": 0.35,
+    "mosaic": 0.5,
+    "close_mosaic": 15,
+    "copy_paste": 0.1,
+    "erasing": 0.0,
+    "mixup": 0.0,
+    "project": "/home/umm/orca-workspace/projects/final-project/runs",
+    "name": "waste_3class_seg_v1",
+    "exist_ok": false,
+    "lr0": 0.001
+  },
+  "runtime": {
+    "ultralytics_version": "8.4.251",
+    "gpu": {
+      "device": "cuda:0",
+      "gpu_name": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+      "capability": "sm_120",
+      "cuda_version": "12.8",
+      "hip_version": null,
+      "hip_visible_devices": null,
+      "torch_version": "2.11.0+cu128",
+      "archs": [
+        "sm_75",
+        "sm_80",
+        "sm_86",
+        "sm_90",
+        "sm_100",
+        "sm_120"
+      ]
+    }
+  },
+  "metrics_val": {
+    "box": {
+      "precision": 0.8183716485236129,
+      "recall": 0.7206551733419131,
+      "mAP50": 0.776262517924517,
+      "mAP50_95": 0.7080737407057125,
+      "per_class": {
+        "pet": {
+          "precision": 0.9253902820148884,
+          "recall": 0.91792656587473,
+          "AP50": 0.9535728757993499
+        },
+        "can": {
+          "precision": 0.8939317164026093,
+          "recall": 0.8892988929889298,
+          "AP50": 0.9302733042455793
+        },
+        "other": {
+          "precision": 0.6357929471533409,
+          "recall": 0.3547400611620795,
+          "AP50": 0.44494137372862136
+        }
+      }
+    },
+    "seg": {
+      "precision": 0.8261603394235987,
+      "recall": 0.720763254851997,
+      "mAP50": 0.7723009194435178,
+      "mAP50_95": 0.6874959388521068,
+      "per_class": {
+        "pet": {
+          "precision": 0.9279711644460509,
+          "recall": 0.9182508104049816,
+          "AP50": 0.9557537615778345
+        },
+        "can": {
+          "precision": 0.8998756379380813,
+          "recall": 0.8892988929889298,
+          "AP50": 0.9316156793817555
+        },
+        "other": {
+          "precision": 0.6506342158866636,
+          "recall": 0.3547400611620795,
+          "AP50": 0.42953331737096334
+        }
+      }
+    }
+  },
+  "metrics_test": null
+}

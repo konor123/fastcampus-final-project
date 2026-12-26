@@ -19,8 +19,54 @@ import yaml
 from PIL import Image
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+TARGET_3CLASS: dict[int, str] = {0: "pet", 1: "can", 2: "other"}
 TARGET_4CLASS: dict[int, str] = {0: "plastic", 1: "can", 2: "general", 3: "other"}
 TARGET_NAME_TO_ID = {v: k for k, v in TARGET_4CLASS.items()}
+
+DEFAULT_KO_CLASS_MAP_3CLASS: dict[str, str] = {
+    # 0: pet
+    "페트": "pet",
+    "페트병": "pet",
+    "페트병류": "pet",
+    "무색단일": "pet",
+    "유색단일": "pet",
+    "무색페트": "pet",
+    "유색페트": "pet",
+    "페트(무색단일)": "pet",
+    "페트(유색단일)": "pet",
+    "페트병(무색단일)": "pet",
+    "페트병(유색단일)": "pet",
+    "pet": "pet",
+    # 1: can
+    "캔": "can",
+    "캔류": "can",
+    "금속캔": "can",
+    "알루미늄캔": "can",
+    "철캔": "can",
+    "음료캔": "can",
+    "can": "can",
+    # 2: other (bin 2 general/other; glass & batteries excluded)
+    "일반쓰레기": "other",
+    "구긴종이": "other",
+    "폐스펀지": "other",
+    "종이+이물질": "other",
+    "오염종이": "other",
+    "종이": "other",
+    "종이류": "other",
+    "종이팩": "other",
+    "비닐": "other",
+    "비닐류": "other",
+    "발포합성수지": "other",
+    "스티로폼": "other",
+    "플라스틱컵": "other",
+    "투명컵": "other",
+    "pp": "other",
+    "pe": "other",
+    "ps": "other",
+    "플라스틱": "other",
+    "other": "other",
+    "general": "other",
+}
 
 DEFAULT_KO_CLASS_MAP: dict[str, str] = {
     # 0: plastic (PET bottles / plastic cups only; exclude vinyl film and styrofoam by default)
@@ -74,8 +120,9 @@ def norm_label(text: str) -> str:
     return re.sub(r"\s+", "", text.strip().lower())
 
 
-def load_class_map(custom_json: str | None) -> dict[str, str]:
-    mapping = {norm_label(k): v for k, v in DEFAULT_KO_CLASS_MAP.items()}
+def load_class_map(custom_json: str | None, schema: str = "4class") -> dict[str, str]:
+    base = DEFAULT_KO_CLASS_MAP_3CLASS if schema == "3class" else DEFAULT_KO_CLASS_MAP
+    mapping = {norm_label(k): v for k, v in base.items()}
     if custom_json:
         p = Path(custom_json).expanduser().resolve()
         loaded = json.loads(p.read_text(encoding="utf-8"))
@@ -470,6 +517,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--images-dir", default=None, help="이미지 별도 디렉터리 (미지정 시 --input 하위 전체 검색)")
     parser.add_argument("--labels-dir", default=None, help="JSON 별도 디렉터리 (미지정 시 --input 하위 전체 검색)")
     parser.add_argument("--output", required=True, help="YOLO-seg 출력 디렉터리")
+    parser.add_argument("--schema", choices=("3class", "4class"), default="4class", help="출력 클래스 스키마")
     parser.add_argument("--class-map", default=None, help="한국어 라벨 매핑 덮어쓰기 JSON 파일")
     parser.add_argument("--exclude-labels", default="", help="학습에서 제외할 쉼표 구분 라벨 (예: 건전지,전지류)")
     parser.add_argument("--allow-bbox-as-rect", action="store_true", help="BOX 전용 항목을 4점 사각 폴리곤으로 변환")
@@ -501,7 +549,9 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = Path(args.output).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    mapping = load_class_map(args.class_map)
+    target_schema = TARGET_3CLASS if args.schema == "3class" else TARGET_4CLASS
+    target_name_to_id = {v: k for k, v in target_schema.items()}
+    mapping = load_class_map(args.class_map, schema=args.schema)
     excludes = {norm_label(x) for x in args.exclude_labels.split(",") if x.strip()}
     by_name, by_stem = index_images(images_root)
 
@@ -532,10 +582,10 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_raw[info_lbl.split(":", 1)[1]] += 1
                     has_excluded_item = True
                     continue
-                if mapped is None or mapped not in TARGET_NAME_TO_ID:
+                if mapped is None or mapped not in target_name_to_id:
                     unmapped_raw[info_lbl] += 1
                     continue
-                cid = TARGET_NAME_TO_ID[mapped]
+                cid = target_name_to_id[mapped]
                 coord_str = " ".join(f"{x:.6f} {y:.6f}" for x, y in item["pts"])
                 lines.append(f"{cid} {coord_str}")
                 cls_set.add(mapped)
@@ -715,7 +765,7 @@ def main(argv: list[str] | None = None) -> int:
             (lbl_out / f"{Path(fname).stem}.txt").write_text("\n".join(rec["lines"]) + "\n", encoding="utf-8")
             for ln in rec["lines"]:
                 cid = int(ln.split()[0])
-                ci_inst[TARGET_4CLASS[cid]] += 1
+                ci_inst[target_schema[cid]] += 1
             for cn in rec["classes"]:
                 ci_img[cn] += 1
         written_counts[split] = len(recs)
@@ -726,8 +776,8 @@ def main(argv: list[str] | None = None) -> int:
         "path": "." if args.portable_yaml else str(out_dir),
         "train": "train/images",
         "val": "val/images" if "val" in active_splits else "train/images",
-        "nc": len(TARGET_4CLASS),
-        "names": TARGET_4CLASS,
+        "nc": len(target_schema),
+        "names": target_schema,
     }
     if "test" in active_splits:
         data_yaml["test"] = "test/images"
@@ -736,6 +786,8 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "input_dir": str(input_dir),
         "output_dir": str(out_dir),
+        "schema": args.schema,
+        "names": target_schema,
         "json_files_scanned": len(json_files),
         "detected_formats": dict(format_counts),
         "allow_bbox_as_rect": args.allow_bbox_as_rect,
