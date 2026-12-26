@@ -262,13 +262,6 @@ select, input[type="text"], input[type="password"], input[type="number"] {
 }
 .hold-summary.ok { background: rgba(34, 197, 94, 0.1); color: #86efac; }
 
-.depth-health { padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.depth-health-row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
-.meter { height: 7px; border-radius: 99px; background: #0c0f13; overflow: hidden; margin-bottom: 4px; }
-.meter-fill { height: 100%; width: 0%; background: var(--warn); transition: width 0.2s; }
-.meter-fill.ok { background: var(--ok); }
-.meter-fill.bad { background: var(--danger); }
-
 .det-list { padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
 .det-item {
   padding: 7px 9px;

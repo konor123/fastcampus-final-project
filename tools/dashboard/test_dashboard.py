@@ -185,8 +185,10 @@ class TestSpec300Diagnostics(unittest.TestCase):
         self.assertEqual(pet["decision"], "HOLD")
         self.assertIn("low_conf", pet["hold_reasons"])
         self.assertIn("narrow_overlap_gap", pet["hold_reasons"])
-        self.assertIn("depth_sparse", pet["hold_reasons"])
-        self.assertIn("below_min_z", pet["hold_reasons"])
+        self.assertNotIn("depth_sparse", pet["hold_reasons"])
+        self.assertNotIn("below_min_z", pet["hold_reasons"])
+        self.assertIsNotNone(pet["depth_valid_ratio"])
+        self.assertAlmostEqual(pet["depth_median_m"], 0.498, places=3)
         self.assertIn("unfrozen_thresholds_no_5frame_vote", pet["hold_reasons"])
 
         other = ev[1]
@@ -215,6 +217,23 @@ class TestSpec300Diagnostics(unittest.TestCase):
         self.assertNotIn("class_other", ev3[0]["hold_reasons"])
         self.assertTrue(ev3[0]["would_pass_thresholds"])
         self.assertEqual(ev3[0]["hold_reasons"], ["unfrozen_thresholds_no_5frame_vote"])
+
+        sparse_depth = np.zeros((800, 1280), dtype=np.uint16)
+        sparse_depth[250:260, 250:260] = 498
+        for test_depth in (sparse_depth, None):
+            ev_depth = evaluate_spec300_detections(
+                raw_dets,
+                test_depth,
+                0.001,
+                spec_conf_tau=0.75,
+                spec_margin_tau=0.15,
+                thresholds_frozen=True,
+                model_names={0: "pet", 1: "can", 2: "other"},
+            )
+            self.assertNotIn("depth_sparse", ev_depth[0]["hold_reasons"])
+            self.assertNotIn("below_min_z", ev_depth[0]["hold_reasons"])
+            self.assertTrue(ev_depth[0]["would_pass_thresholds"])
+            self.assertEqual(ev_depth[0]["decision"], "PASS")
 
         ev_unk = evaluate_spec300_detections(
             [{"cls_id": 0, "cls_name": "mystery", "conf": 0.99, "xyxy": [10, 10, 100, 100]}],
@@ -349,16 +368,32 @@ class TestBridgeAndServerIntegration(unittest.TestCase):
 
         auth_a = {"Cookie": cookie_a, "X-Tab-Nonce": nonce_a}
 
+        st, _, html = self._req("GET", "/")
+        self.assertEqual(st, 200)
+        html_text = html.decode("utf-8")
+        self.assertIn('data-view="depth"', html_text)
+        self.assertNotIn("depthValidBar", html_text)
+        self.assertNotIn("depth-health", html_text)
+
         # State + Snapshot + SSE
         st, _, raw = self._req("GET", "/api/state", headers=auth_a)
         self.assertEqual(st, 200)
         state = json.loads(raw)
         self.assertTrue(state["vision"]["has_frame"])
+        self.assertNotIn(state["vision"]["first_hold_reason"], ("depth_sparse", "below_min_z"))
+        for det in state["vision"]["detections"]:
+            self.assertNotIn("depth_sparse", det["hold_reasons"])
+            self.assertNotIn("below_min_z", det["hold_reasons"])
 
         st, hdrs, jpg = self._req("GET", "/api/snapshot?view=overlay", headers=auth_a)
         self.assertEqual(st, 200)
         self.assertEqual(hdrs.get("Content-Type"), "image/jpeg")
         self.assertGreater(len(jpg), 1000)
+
+        st, hdrs, depth_jpg = self._req("GET", "/api/snapshot?view=depth", headers=auth_a)
+        self.assertEqual(st, 200)
+        self.assertEqual(hdrs.get("Content-Type"), "image/jpeg")
+        self.assertGreater(len(depth_jpg), 1000)
 
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3.0)
         conn.request("GET", f"/api/events?tab_nonce={nonce_a}", headers={"Cookie": cookie_a})

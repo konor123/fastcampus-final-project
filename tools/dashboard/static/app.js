@@ -17,8 +17,6 @@
     unknown_model_schema: "미지원 모델 스키마",
     low_conf: "신뢰도 임계값 미달",
     narrow_overlap_gap: "겹침 클래스 점수 차 부족",
-    depth_sparse: "깊이 정보 결손 과다",
-    below_min_z: "Min-Z(0.520 m) 미만 근접",
     unfrozen_thresholds_no_5frame_vote: "임계값 미동결 · 5프레임 미적용",
     camera_stale: "카메라 프레임 지연(STALE)",
     no_detection: "검출 없음",
@@ -281,7 +279,7 @@
     $("togBox").classList.toggle("active", Boolean(cfg.show_boxes));
     $("togMarker").classList.toggle("active", Boolean(cfg.detect_markers));
 
-    // SPEC-300 summary & depth
+    // SPEC-300 summary
     const sumDec = $("summaryDecision");
     sumDec.textContent = v.summary_decision || "HOLD";
     sumDec.className = v.summary_decision === "PASS" ? "pill pill-ok" : "pill pill-hold";
@@ -293,16 +291,6 @@
       const hr = v.first_hold_reason;
       holdEl.textContent = `HOLD · ${HOLD_LABELS[hr] || hr || "진단 대기"}`;
       holdEl.className = "hold-summary";
-    }
-
-    const ds = v.depth_stats;
-    if (ds) {
-      const pct = Math.round((ds.valid_ratio || 0) * 1000) / 10;
-      $("depthValidLabel").textContent = `${pct.toFixed(1)}% (무효 ${(100 - pct).toFixed(1)}%)`;
-      const bar = $("depthValidBar");
-      bar.style.width = `${Math.min(100, pct)}%`;
-      bar.className = `meter-fill ${pct >= 70 ? "ok" : pct >= 30 ? "" : "bad"}`;
-      $("depthDetail").textContent = `Min-Z ${ds.min_z_m} m · 중앙값 ${ds.median_m ?? "--"} m · 최소 ${ds.min_m ?? "--"} m`;
     }
 
     const detList = $("detList");

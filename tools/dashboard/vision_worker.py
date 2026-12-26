@@ -21,7 +21,6 @@ BLOCKED_SERIAL = "313522301601"
 SPEC_MIN_Z_M = 0.520
 SPEC_CONF_TAU_DEFAULT = 0.75
 SPEC_MARGIN_TAU_DEFAULT = 0.15
-SPEC_DEPTH_SPARSE_INVALID_RATIO = 0.30
 DIAGNOSTIC_CANDIDATE_CONF = 0.25
 STALE_AFTER_S = 2.0
 RS_SITE_FALLBACK = "/home/umm/.local/lib/python3.12/site-packages"
@@ -90,8 +89,6 @@ def evaluate_spec300_detections(
     depth_scale: float,
     spec_conf_tau: float = SPEC_CONF_TAU_DEFAULT,
     spec_margin_tau: float = SPEC_MARGIN_TAU_DEFAULT,
-    depth_sparse_invalid_ratio: float = SPEC_DEPTH_SPARSE_INVALID_RATIO,
-    min_z_m: float = SPEC_MIN_Z_M,
     overlap_iou_thresh: float = 0.50,
     display_conf: float = 0.05,
     thresholds_frozen: bool = False,
@@ -105,7 +102,10 @@ def evaluate_spec300_detections(
     - Unknown schema: every detection HOLDs ('unknown_model_schema').
     Never maps unknown/low-conf detections to 'other' or 'general'.
     Reports overlapping different-class score gaps honestly as 'overlap_gap'
-    (not same-anchor logit margins).
+    (not same-anchor logit margins). Per-detection depth metrics
+    (depth_valid_ratio, depth_invalid_ratio, depth_median_m) are still
+    calculated for telemetry and capture, while depth_sparse and below_min_z
+    are not added to hold_reasons.
     """
     if model_names is not None:
         schema_id, reject_classes = detect_model_schema(model_names)
@@ -173,10 +173,6 @@ def evaluate_spec300_detections(
             hard_reasons.append("low_conf")
         if overlap_class is not None and (conf - float(overlap_conf)) < spec_margin_tau:
             hard_reasons.append("narrow_overlap_gap")
-        if depth_valid_ratio is None or (1.0 - depth_valid_ratio) >= depth_sparse_invalid_ratio:
-            hard_reasons.append("depth_sparse")
-        if depth_median_m is not None and depth_median_m < min_z_m:
-            hard_reasons.append("below_min_z")
 
         hold_reasons = list(hard_reasons)
         if not thresholds_frozen:
