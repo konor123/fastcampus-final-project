@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>E0509 · D455F 작업대 대시보드</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="loginOverlay" class="login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+    <form id="loginForm" class="login-card" autocomplete="off">
+      <div class="login-badge">FINAL PROJECT · TEAM ACCESS</div>
+      <h1 id="loginTitle">작업대 대시보드 접속</h1>
+      <p class="login-sub">팀 PIN 인증 후 영상 관측, 데이터 수집, 제어권 요청이 가능합니다.</p>
+      <label class="field">
+        <span>팀 PIN</span>
+        <input id="loginPin" type="password" inputmode="numeric" maxlength="12" placeholder="6자리 PIN" autofocus required>
+      </label>
+      <div id="loginError" class="form-error hidden" role="alert"></div>
+      <button type="submit" class="btn btn-primary btn-block">접속</button>
+    </form>
+  </div>
+
+  <div id="homeModal" class="login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="homeModalTitle">
+    <div class="login-card">
+      <h2 id="homeModalTitle">Home 자세 이동 확인</h2>
+      <p class="login-sub">목표 관절: <code>[0, 0, 90, 0, 90, 0]°</code> (속도 <code>15°/s</code>). 주변 간섭이 없는지 확인한 뒤 실행하세요.</p>
+      <div class="modal-actions">
+        <button id="homeCancelBtn" type="button" class="btn">취소</button>
+        <button id="homeConfirmBtn" type="button" class="btn btn-warn">이동 실행</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="takeoverModal" class="login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="takeoverTitle">
+    <form id="takeoverForm" class="login-card" autocomplete="off">
+      <h2 id="takeoverTitle">제어권 강제 인수</h2>
+      <p id="takeoverDesc" class="login-sub">현재 보유자의 세션을 해제하고 제어권을 가져옵니다. 로봇이 동작 중이면 인수할 수 없습니다.</p>
+      <label class="field">
+        <span>팀 PIN 재확인</span>
+        <input id="takeoverPin" type="password" inputmode="numeric" maxlength="12" placeholder="6자리 PIN" required>
+      </label>
+      <div id="takeoverError" class="form-error hidden" role="alert"></div>
+      <div class="modal-actions">
+        <button id="takeoverCancelBtn" type="button" class="btn">취소</button>
+        <button type="submit" class="btn btn-warn">인수 실행</button>
+      </div>
+    </form>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">E0509 · D455F</span>
+      <span id="modeBadge" class="pill pill-muted">연결 중</span>
+      <span id="stopBadge" class="pill pill-stop hidden">정지 잠금</span>
+    </div>
+    <div class="status-strip">
+      <span id="camBadge" class="pill pill-muted">D455F --</span>
+      <span id="robotBadge" class="pill pill-muted">E0509 --</span>
+      <span id="ownerBadge" class="pill pill-muted">제어권: 없음</span>
+      <span id="armBadge" class="pill pill-muted">DISARM</span>
+      <span id="onlineBadge" class="pill pill-muted">접속 0</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="logoutBtn" type="button" class="btn btn-ghost btn-sm hidden">로그아웃</button>
+      <button id="stopBtn" type="button" class="btn-estop" aria-label="즉시 정지 요청">
+        <span class="estop-main">즉시 정지</span>
+        <span class="estop-sub">웹 STOP 요청</span>
+      </button>
+    </div>
+  </header>
+
+  <div id="alarmBanner" class="alarm-banner hidden" role="alert"></div>
+
+  <main class="workspace">
+    <section class="col-video">
+      <div class="card card-video">
+        <div class="card-head">
+          <div class="tab-group" role="tablist" aria-label="영상 보기 전환">
+            <button type="button" class="tab active" data-view="overlay">오버레이</button>
+            <button type="button" class="tab" data-view="raw">원본</button>
+            <button type="button" class="tab" data-view="depth">깊이</button>
+          </div>
+          <div class="video-meta">
+            <button id="transportBtn" type="button" class="btn btn-xs" title="스트림 방식 전환">MJPEG</button>
+            <span id="fpsLabel" class="mono muted">-- fps</span>
+            <span id="inferLabel" class="mono muted">-- ms</span>
+          </div>
+        </div>
+        <div class="video-frame">
+          <img id="videoImg" alt="D455F 작업대 영상">
+          <div id="videoOverlayMsg" class="video-msg">영상 수신 대기 중...</div>
+        </div>
+        <div class="vision-bar">
+          <label class="inline-ctrl">
+            <span>모델</span>
+            <select id="modelSelect"></select>
+          </label>
+          <label class="inline-ctrl grow">
+            <span>표시 conf <strong id="confVal" class="mono">0.15</strong></span>
+            <input id="confSlider" type="range" min="0.05" max="0.95" step="0.05" value="0.15">
+          </label>
+          <div class="preset-chips">
+            <button type="button" class="chip" data-conf="0.10">0.10</button>
+            <button type="button" class="chip" data-conf="0.25">0.25</button>
+            <button type="button" class="chip" data-conf="0.75">0.75</button>
+          </div>
+          <div class="toggle-chips">
+            <button type="button" id="togMask" class="chip active">마스크</button>
+            <button type="button" id="togBox" class="chip active">박스</button>
+            <button type="button" id="togMarker" class="chip active">마커</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card card-capture">
+        <div class="card-head">
+          <h2>현장 데이터 수집</h2>
+          <span id="captureStats" class="mono muted">오늘 0건</span>
+        </div>
+        <div class="capture-body">
+          <div class="capture-row">
+            <button id="freezeBtn" type="button" class="btn">프레임 고정</button>
+            <input id="captureNote" type="text" maxlength="120" placeholder="메모 (조명, 거리, 시편 상태 등)">
+          </div>
+          <div id="freezeBox" class="freeze-box hidden">
+            <img id="freezePreview" alt="고정된 프레임 미리보기">
+            <div class="freeze-actions">
+              <div id="freezeMeta" class="mono muted"></div>
+              <div class="label-btns">
+                <button type="button" class="btn btn-sm" data-commit-label="pet">PET</button>
+                <button type="button" class="btn btn-sm" data-commit-label="can">CAN</button>
+                <button type="button" class="btn btn-sm" data-commit-label="other">OTHER</button>
+                <button type="button" class="btn btn-sm" data-commit-label="ood_reject">OOD(보류)</button>
+                <button type="button" class="btn btn-sm" data-commit-label="unlabeled">unlabeled</button>
+              </div>
+              <button id="cancelFreezeBtn" type="button" class="btn btn-xs btn-ghost">취소</button>
+            </div>
+          </div>
+          <div class="quick-capture">
+            <span class="muted small">즉시 저장:</span>
+            <button type="button" class="btn btn-xs" data-quick-label="pet">PET</button>
+            <button type="button" class="btn btn-xs" data-quick-label="can">CAN</button>
+            <button type="button" class="btn btn-xs" data-quick-label="other">OTHER</button>
+            <button type="button" class="btn btn-xs" data-quick-label="ood_reject">OOD</button>
+          </div>
+          <div id="captureMsg" class="small muted"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="col-side">
+      <div class="card">
+        <div class="card-head">
+          <h2>인식 · SPEC-300 판정</h2>
+          <span id="summaryDecision" class="pill pill-hold">HOLD</span>
+        </div>
+        <div id="holdSummary" class="hold-summary">프레임 대기 중</div>
+        <div class="depth-health">
+          <div class="depth-health-row">
+            <span>깊이 유효율</span>
+            <strong id="depthValidLabel" class="mono">--</strong>
+          </div>
+          <div class="meter"><div id="depthValidBar" class="meter-fill"></div></div>
+          <div id="depthDetail" class="small muted">Min-Z 기준 0.520 m</div>
+        </div>
+        <div class="det-list" id="detList"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>제어권 · 무장</h2>
+          <span id="leaseTimer" class="mono muted">--</span>
+        </div>
+        <div class="lock-controls">
+          <div class="lock-info">
+            <div id="lockOwnerText">현재 보유자: 없음</div>
+            <div id="armStatusText" class="small muted">ARM 해제 (관측 전용)</div>
+          </div>
+          <div class="lock-btns">
+            <button id="acquireBtn" type="button" class="btn btn-primary btn-sm">제어권 획득</button>
+            <button id="takeoverBtn" type="button" class="btn btn-warn btn-sm hidden">강제 인수</button>
+            <button id="releaseBtn" type="button" class="btn btn-sm hidden">반납</button>
+            <button id="resetStopBtn" type="button" class="btn btn-warn btn-sm hidden">정지 해제</button>
+          </div>
+          <div class="arm-row">
+            <button id="armBtn" type="button" class="btn btn-arm" disabled>모션 활성화 (ARM)</button>
+            <span id="armCountdown" class="mono small muted">30s 감시</span>
+          </div>
+        </div>
+        <div id="onlineUsers" class="online-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>E0509 · RH-P12 상태</h2>
+          <span id="robotStateText" class="mono muted">--</span>
+        </div>
+        <div class="joint-grid" id="jointGrid"></div>
+        <div class="pose-grid">
+          <div><span class="k">플랜지 XYZ</span><span id="flangeXyz" class="mono">--</span></div>
+          <div><span class="k">TCP(+165.6)</span><span id="tcpXyz" class="mono">--</span></div>
+          <div><span class="k">DRL / 알람</span><span id="drlAlarm" class="mono">--</span></div>
+          <div><span class="k">그리퍼</span><span id="gripperReadout" class="mono">--</span></div>
+        </div>
+        <div class="pose-grid" style="border-top:1px solid var(--border);padding-top:8px;">
+          <div><span class="k">ROS 원격 토픽</span><span id="rosRemoteBadge" class="pill pill-muted">--</span></div>
+          <div style="display:flex;align-items:center;justify-content:flex-end;">
+            <button id="rosRemoteToggleBtn" type="button" class="btn btn-xs">허용 전환</button>
+          </div>
+        </div>
+        <div id="stopVerifyRow" class="stop-verify hidden"></div>
+      </div>
+
+      <details class="card drawer">
+        <summary class="drawer-summary">
+          <span>ROS 2 원격 연결 (다른 PC)</span>
+          <span id="rosDomainBadge" class="pill pill-muted">DOMAIN 0</span>
+        </summary>
+        <div class="drawer-body small">
+          <div>LAN: <code id="rosLanCmd">ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET ROS_STATIC_PEERS=192.168.204.91</code></div>
+          <div>Tailscale: <code id="rosTsCmd">ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET ROS_STATIC_PEERS=100.85.179.22</code></div>
+          <div class="muted">표준 토픽: <code>/e0509_remote/{status,result,cmd_json,move_joint,stop}</code></div>
+          <div class="muted">네이티브: <code>/dsr01/joint_states</code>, <code>/dsr01/motion/*</code> (<code>dsr_msgs2</code> 필요)</div>
+          <div id="rosCmdLog" class="mono muted"></div>
+        </div>
+      </details>
+
+      <details id="controlDrawer" class="card drawer">
+        <summary class="drawer-summary">
+          <span>수동 제어 (소유자 + ARM 전용)</span>
+          <span id="drawerLockHint" class="pill pill-muted">잠김</span>
+        </summary>
+        <div class="drawer-body">
+          <div class="ctrl-section">
+            <div class="ctrl-head">
+              <span>관절 조그 (1회 1단계)</span>
+              <div class="step-chips" id="jointStepChips">
+                <button type="button" class="chip active" data-jstep="1">1°</button>
+                <button type="button" class="chip" data-jstep="5">5°</button>
+                <button type="button" class="chip" data-jstep="10">10°</button>
+              </div>
+            </div>
+            <label class="inline-ctrl">
+              <span>속도 <strong id="velVal" class="mono">15</strong>°/s</span>
+              <input id="velSlider" type="range" min="5" max="30" step="1" value="15">
+            </label>
+            <div id="jointJogGrid" class="jog-grid"></div>
+          </div>
+
+          <div class="ctrl-section">
+            <div class="ctrl-head">
+              <span>직교 조그 (플랜지 기준 mm)</span>
+              <div class="step-chips" id="cartStepChips">
+                <button type="button" class="chip active" data-cstep="5">5mm</button>
+                <button type="button" class="chip" data-cstep="10">10mm</button>
+                <button type="button" class="chip" data-cstep="25">25mm</button>
+              </div>
+            </div>
+            <div class="small muted">안전 박스: X 180–680 · Y -450–450 · Z 180–750 mm</div>
+            <div class="cart-grid">
+              <button type="button" class="btn btn-jog" data-cart="-1,0,0">X-</button>
+              <button type="button" class="btn btn-jog" data-cart="1,0,0">X+</button>
+              <button type="button" class="btn btn-jog" data-cart="0,-1,0">Y-</button>
+              <button type="button" class="btn btn-jog" data-cart="0,1,0">Y+</button>
+              <button type="button" class="btn btn-jog" data-cart="0,0,-1">Z-</button>
+              <button type="button" class="btn btn-jog" data-cart="0,0,1">Z+</button>
+            </div>
+          </div>
+
+          <div class="ctrl-section">
+            <div class="ctrl-head"><span>그리퍼 · 기본 자세</span></div>
+            <div class="grip-params">
+              <label class="inline-ctrl"><span>닫힘 펄스</span><input id="gripPulse" type="number" min="0" max="700" value="610"></label>
+              <label class="inline-ctrl"><span>전류 mA</span><input id="gripCurrent" type="number" min="100" max="650" value="250"></label>
+            </div>
+            <div class="grip-btns">
+              <button id="gripOpenBtn" type="button" class="btn btn-jog">열기 (0)</button>
+              <button id="gripCloseBtn" type="button" class="btn btn-jog">닫기</button>
+              <button id="gripReadBtn" type="button" class="btn btn-jog">상태 조회</button>
+              <button id="homeBtn" type="button" class="btn btn-jog btn-warn">Home</button>
+            </div>
+          </div>
+          <div id="cmdFeedback" class="small mono muted"></div>
+        </div>
+      </details>
+
+      <details class="card drawer">
+        <summary class="drawer-summary">
+          <span>활동 · 알람 로그</span>
+          <span id="logCount" class="mono muted">0</span>
+        </summary>
+        <div id="auditLog" class="audit-log"></div>
+      </details>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
