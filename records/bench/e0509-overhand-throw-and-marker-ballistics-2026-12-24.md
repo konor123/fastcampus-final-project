@@ -49,6 +49,7 @@
   - 3중 `GRASP_VERIFY` **PASS**: `pulse = 609` (`450–700`), `cur = 250 mA` (`≥ 100 mA`), `lift_hold = 609 pulse / 249 mA` (`≥ 80 mA`), `vision dark_px 1601 → 0` (제거율 `100.0%`, 밝기 상승 `+112.03`).
   - 사후 작업대 확인: 검은 육각기둥 제거, 흰색 육각기둥 유지.
 - **Stage B 물리 분리 추정 구간:** `fire + 250–290 ms` (`dt = 480–540 ms`)에서 `v_tip = 3.03–3.31 m/s`, `vy = 2.98–3.29 m/s`, 고각 `-6.0°`부터 `-20.3°` 구간(기존 5차 `OH-PRO-3`의 약 `-50°` 하향 구간 대비 대폭 개선).
+- **사용자 관찰 및 추가 튜닝 요구 (`07:47Z`):** 6차 Stage B는 성공으로 확정하되, **릴리즈를 조금 더 앞당기는 것이 바람직**함(현재 추정 `-6.0°` – `-20.3°` 하향 구간보다 앞선 `dt = 420–460 ms`, 고각 `+8°` – `-1°` 수평 또는 약상향 정점 부근 목표).
 
 ---
 
@@ -156,6 +157,9 @@ WHIP-C45-E5 역탄도 플래너 (J1_throw + 2차 항력 RK4 → vel_scale, TRIG_
   u_fire = (dt_rel(vel_scale) - tau_total - delta_t_lead) / T(vel_scale)
   trig_j5_deg = J5_start + s_norm(u_fire) * (J5_end - J5_start)
   ```
+- **조기 릴리즈 초기 보정 권장 (`07:47Z` 피드백 반영):**
+  - `76%` 스케일 기준 `TRIG_J5`를 `-90.5°`에서 **`-92.5°` – `-93.5°`**로 약 `35–65 ms` 앞당겨 시작한다.
+  - 일반 `vel_scale` 플래너는 위 표 기준값(`τ = 270 ms`) 대신 `tau_total + delta_t_lead`를 **`310–330 ms`**(`+40–60 ms` 증가, `SPEC-400` 양의 `Δt_lead` = 더 일찍 개방 규약)로 두거나, 목표 이탈 고각 `θ_rel`을 `-4°` 대신 **`+2°` – `+6°`**(정점 직전)로 설정해 전 속도 구간 릴리즈를 앞당긴다.
 - **도달 불가 차단:** `v₀ > v_rel(0.76)`이거나, `u_fire ≤ 0`, `d < 0.20 m`, 후방 스윙/관절 한계 위반 시 투척하지 않고 `NO_FEASIBLE_PLAN` (`HOLD`)을 반환한다.
 
 ---
@@ -174,6 +178,6 @@ WHIP-C45-E5 역탄도 플래너 (J1_throw + 2차 항력 RK4 → vel_scale, TRIG_
    - `sort_motion/ode_solver.py`: `SPEC-400` 6개 기준 속도(`1.19778`, `1.61255`, `2.67622`, `1.21968`, `1.65870`, `2.77894 m/s`) 오차 `≤ 1e-3 m/s`·`≤ 1 mm` 회귀 검증.
    - `sort_motion/whip_throw_planner.py`: `(g_x, g_y, g_z)` → `(J1_throw_deg, vel_scale, trig_j5_deg)` 산출, `vel_scale ≤ 0.76` 상한·충돌 여유·`NO_FEASIBLE_PLAN` 거부 시험.
 4. **단일 마커 쓰레기통 실기 캘리브레이션 (`5–10`회, `[OFF]`):**
-   - 실제 통 `g`를 인식해 `vel_scale` `40%–76%` 구간 투척, `tau_total` 실측 정교화, Stage B `50 ms` DRL 트리거 지터 원인 분리·저감, 전역 편향 `(δv_bias, δt_lead)` 보정(`SPEC-410`).
+   - 실제 통 `g`를 인식해 `vel_scale` `40%–76%` 구간 투척, 조기 릴리즈 시작값(`TRIG_J5 = -92.5°` – `-93.5°`, `tau_total = 310–330 ms`) 검증 및 `tau_total` 실측 정교화, Stage B `50 ms` DRL 트리거 지터 원인 분리·저감, 전역 편향 `(δv_bias, δt_lead)` 보정(`SPEC-410`).
 5. **3통 임의 이동·맞교환 통합 E2E (`[OFF]`):**
    - `SCAN_BINS → YOLO DETECT → PICK/GRASP_VERIFY → PLAN_THROW → THROW → VERIFY` 전 과정 검증 및 `records/trials.jsonl` 정량 집계.
