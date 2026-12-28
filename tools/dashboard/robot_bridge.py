@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import hmac
 import json
 import math
@@ -17,7 +18,10 @@ import os
 import secrets
 import signal
 import socketserver
+import stat
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -62,6 +66,71 @@ SERVER_WATCHDOG_S = 10.0
 STABLE_SAMPLES_REQUIRED = 3
 STABLE_JOINT_DELTA_DEG = 0.05
 STOP_TIMEOUT_S = 6.0
+
+CLASS_TAG_IDS: dict[str, int] = {"pet": 0, "can": 1, "other": 2}
+CLASS_NOMINAL_HEIGHT_MM: dict[str, float] = {"can": 105.0, "pet": 68.0, "other": 70.0}
+SORT_MIN_VEL_SCALE = 0.22
+SORT_MAX_VEL_SCALE = 0.76
+SORT_LONG_MIN_VEL_SCALE = 0.45
+SORT_LONG_MAX_VEL_SCALE = 0.88
+
+
+def _read_safe_json(path: Path) -> dict[str, Any] | None:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_uid != os.getuid():
+        return None
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            fp.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _parse_iso_ts(raw: Any) -> float | None:
+    if not raw:
+        return None
+    try:
+        s = str(raw).replace("Z", "+00:00")
+        return datetime.fromisoformat(s).timestamp()
+    except Exception:
+        return None
+
+
+def _validate_vel_scale_for_profile(val: float, profile: str) -> None:
+    lo, hi = (SORT_LONG_MIN_VEL_SCALE, SORT_LONG_MAX_VEL_SCALE) if profile == "long" else (SORT_MIN_VEL_SCALE, SORT_MAX_VEL_SCALE)
+    if not math.isfinite(val) or not (lo <= val <= hi):
+        raise BridgeError(400, "vel_scale_range", f"vel_scale({val})가 {profile} 범위 [{lo}, {hi}] 밖입니다.")
+
+
+def _validate_sort_float(raw: Any, name: str, lo: float, hi: float) -> float:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise BridgeError(400, "invalid_param", f"{name} 값이 숫자가 아닙니다.") from exc
+    if not math.isfinite(val) or not (lo <= val <= hi):
+        raise BridgeError(400, "param_out_of_range", f"{name}={val} 값이 허용 범위 [{lo}, {hi}] 밖입니다.")
+    return val
 
 
 def utc_iso() -> str:
@@ -187,10 +256,26 @@ class BaseRobotBackend:
         ros_cmd_enabled: bool | None = None,
         ros_domain_id: int = 0,
         ros_peers_hint: list[str] | None = None,
+        project_root: Path | None = None,
+        runtime_dir: Path | None = None,
+        dashboard_port: int = 8090,
+        pin_file: Path | None = None,
+        allow_tmp_fallback: bool = True,
     ):
         self.control_mode = control_mode
         self.alarm_log_path = alarm_log_path
         self.alarm_log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.project_root = Path(project_root) if project_root else _REPO_ROOT
+        self.runtime_dir = Path(runtime_dir) if runtime_dir else self.alarm_log_path.parent
+        self.dashboard_port = int(dashboard_port)
+        self.pin_file = Path(pin_file) if pin_file else (self.runtime_dir / "pin.txt")
+        self.allow_tmp_fallback = bool(allow_tmp_fallback)
+        self.sort_cache_dir = self.runtime_dir / "sort_cache"
+        self.sort_cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.sort_cache_dir, 0o700)
+        except OSError:
+            pass
         self._lock = threading.Lock()
         self._alarms: collections.deque[dict[str, Any]] = collections.deque(maxlen=100)
         self._ros_cmd_log: collections.deque[dict[str, Any]] = collections.deque(maxlen=50)
@@ -207,11 +292,41 @@ class BaseRobotBackend:
         self._active_cmd_id: str | None = None
         self._cmd_history: dict[str, dict[str, Any]] = {}
         self._server_alive_mono = time.monotonic()
+        self._stop_mono: float = 0.0
+        self._active_job_id: str | None = None
+        self._active_job_token: str | None = None
+        self._job_generation: int = 0
+        self._job_proc: subprocess.Popen[str] | None = None
+        self._job_pgid: int | None = None
+        self._job_reaped: bool = True
+        self._job_cancel_event = threading.Event()
+        self._job_thread: threading.Thread | None = None
+        self._sort_job: dict[str, Any] = {
+            "running": False,
+            "job_id": None,
+            "kind": None,
+            "bin_cls": None,
+            "target_cls": None,
+            "dest_bin_cls": None,
+            "target_xy_mm": None,
+            "phase": "IDLE",
+            "message": "대기 중",
+            "started_at": None,
+            "finished_at": None,
+            "exit_code": None,
+            "ok": None,
+            "error": None,
+            "result": None,
+            "log_tail": [],
+            "params": {},
+        }
+        self._sort_artifacts: dict[str, Any] = {}
         self._stop_state: dict[str, Any] = {
             "accepted": False,
             "arm_stopped": True,
             "drl_idle": True,
             "gripper_verified": False,
+            "child_reaped": True,
             "actor": None,
             "reason": None,
             "requested_at": None,
@@ -253,6 +368,395 @@ class BaseRobotBackend:
             "recent_ros_cmds": list(self._ros_cmd_log)[-15:],
         }
 
+    def _sort_cache_paths(self, bin_cls: str) -> tuple[Path, Path, Path]:
+        return (
+            self.sort_cache_dir / f"scan_{bin_cls}_result.json",
+            self.sort_cache_dir / f"stage_a_{bin_cls}_result.json",
+            self.sort_cache_dir / f"scan_{bin_cls}_overlay.png",
+        )
+
+    def _resolve_bin_cache_file(self, bin_cls: str, kind: str) -> Path | None:
+        p_cache = self.sort_cache_dir / f"{kind}_{bin_cls}_result.json"
+        if p_cache.exists():
+            return p_cache
+        if self.allow_tmp_fallback:
+            p_tmp = Path(f"/tmp/{kind}_{bin_cls}_result.json")
+            if p_tmp.exists():
+                return p_tmp
+        return None
+
+    def get_sort_bins_status(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for bin_cls, tag_id in CLASS_TAG_IDS.items():
+            scan_path = self._resolve_bin_cache_file(bin_cls, "scan")
+            sa_path = self._resolve_bin_cache_file(bin_cls, "stage_a")
+            scan_doc = _read_safe_json(scan_path) if scan_path else None
+            sa_doc = _read_safe_json(sa_path) if sa_path else None
+
+            scan_ready = False
+            scan_ts = None
+            r_bin_m = None
+            j1_deg = None
+            scan_overlay = None
+            scan_sha = None
+            err = None
+            if scan_doc is not None and scan_doc.get("found"):
+                scan_obj = scan_doc.get("scan") or {}
+                plan_prev = scan_doc.get("plan_preview") or {}
+                try:
+                    if int(scan_obj.get("tag_id")) == tag_id:
+                        scan_ready = True
+                        scan_ts = scan_doc.get("ts")
+                        r_bin_m = plan_prev.get("R_bin_m")
+                        j1_deg = plan_prev.get("j1_throw_deg")
+                        ov_raw = scan_doc.get("overlay_path")
+                        if ov_raw and Path(str(ov_raw)).is_file():
+                            scan_overlay = str(ov_raw)
+                        try:
+                            scan_sha = hashlib.sha256(scan_path.read_bytes()).hexdigest()
+                        except OSError:
+                            scan_sha = None
+                except (TypeError, ValueError):
+                    err = "scan tag_id 오류"
+
+            sa_ready = False
+            stale_sa = False
+            sa_ts = None
+            profile = None
+            vel_scale = None
+            trig_j5 = None
+            if sa_doc is not None:
+                try:
+                    doc_tid = int(sa_doc.get("tag_id"))
+                    plan = sa_doc.get("refined_plan") or {}
+                    vs = float(plan.get("vel_scale"))
+                    prof = str(plan.get("profile") or "c45")
+                    lo, hi = (SORT_LONG_MIN_VEL_SCALE, SORT_LONG_MAX_VEL_SCALE) if prof == "long" else (SORT_MIN_VEL_SCALE, SORT_MAX_VEL_SCALE)
+                    if sa_doc.get("ok") and doc_tid == tag_id and plan.get("feasible") and math.isfinite(vs) and lo <= vs <= hi:
+                        sa_ready = True
+                        sa_ts = sa_doc.get("ts")
+                        profile = prof
+                        vel_scale = round(vs, 4)
+                        trig_j5 = plan.get("trig_j5_deg")
+                        if r_bin_m is None:
+                            r_bin_m = plan.get("R_bin_m")
+                        if j1_deg is None:
+                            j1_deg = plan.get("j1_throw_deg")
+                        t_sa = _parse_iso_ts(sa_ts)
+                        t_sc = _parse_iso_ts(scan_ts)
+                        if t_sa is not None and t_sc is not None and t_sa < t_sc:
+                            stale_sa = True
+                            sa_ready = False
+                        elif sa_doc.get("scan_sha256") and scan_sha and sa_doc.get("scan_sha256") != scan_sha:
+                            stale_sa = True
+                            sa_ready = False
+                    else:
+                        err = "stage-a 검증 불일치"
+                except (TypeError, ValueError):
+                    err = "stage-a 파싱 오류"
+
+            if scan_overlay is None:
+                cand_ov = self.sort_cache_dir / f"scan_{bin_cls}_overlay.png"
+                if cand_ov.is_file():
+                    scan_overlay = str(cand_ov)
+                elif self.allow_tmp_fallback and Path(f"/tmp/scan_{bin_cls}_overlay.png").is_file():
+                    scan_overlay = f"/tmp/scan_{bin_cls}_overlay.png"
+
+            out[bin_cls] = {
+                "tag_id": tag_id,
+                "scan_ready": scan_ready,
+                "scan_path": str(scan_path) if scan_ready and scan_path else None,
+                "scan_ts": scan_ts,
+                "R_bin_m": r_bin_m,
+                "j1_throw_deg": j1_deg,
+                "scan_overlay_path": scan_overlay,
+                "stage_a_ready": sa_ready,
+                "stage_a_path": str(sa_path) if sa_ready and sa_path else None,
+                "stage_a_ts": sa_ts,
+                "stale_stage_a": stale_sa,
+                "profile": profile,
+                "vel_scale": vel_scale,
+                "trig_j5_deg": trig_j5,
+                "error": err,
+            }
+        return out
+
+    def _invalidate_stage_a_cache(self, bin_cls: str) -> None:
+        p = self.sort_cache_dir / f"stage_a_{bin_cls}_result.json"
+        if p.exists():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        if self.allow_tmp_fallback:
+            p_tmp = Path(f"/tmp/stage_a_{bin_cls}_result.json")
+            if p_tmp.exists():
+                try:
+                    st = os.lstat(p_tmp)
+                    if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+                        p_tmp.unlink()
+                except OSError:
+                    pass
+
+    def _sort_meta_locked(self) -> dict[str, Any]:
+        sj = dict(self._sort_job)
+        sj["log_tail"] = list(self._sort_job.get("log_tail") or [])
+        return {
+            "sort_job": sj,
+            "sort_artifacts": dict(self._sort_artifacts),
+        }
+
+    def _append_job_log_locked(self, line: str) -> None:
+        text = str(line or "").rstrip()
+        if not text:
+            return
+        if "SORT_DASHBOARD_JOB_TOKEN" in text:
+            return
+        tail = list(self._sort_job.get("log_tail") or [])
+        tail.append(text[:280])
+        self._sort_job["log_tail"] = tail[-50:]
+
+    def _handle_sort_event_locked(self, ev: dict[str, Any]) -> None:
+        phase = str(ev.get("phase") or "")
+        msg = str(ev.get("message") or "")
+        if phase:
+            self._sort_job["phase"] = phase[:40]
+        if msg:
+            self._sort_job["message"] = msg[:240]
+        if ev.get("landing_cam") and isinstance(ev["landing_cam"], dict):
+            lc = ev["landing_cam"]
+            for src_k, dst_k in (
+                ("contact_sheet_path", "landing_contact"),
+                ("post_path", "landing_post"),
+                ("pre_path", "landing_pre"),
+            ):
+                if lc.get(src_k):
+                    self._sort_artifacts[dst_k] = str(lc[src_k])
+        if ev.get("overlay_path"):
+            bcls = self._sort_job.get("bin_cls")
+            if bcls in CLASS_TAG_IDS:
+                self._sort_artifacts[f"scan_{bcls}"] = str(ev["overlay_path"])
+        if phase in ("DONE", "FAILED", "ABORTED", "NO_TARGET", "AMBIGUOUS_TARGET"):
+            self._sort_job["result"] = {
+                k: v for k, v in ev.items() if k not in ("ts", "phase", "message")
+            }
+
+    def _kill_job_proc_group(self) -> None:
+        with self._lock:
+            pgid = self._job_pgid
+            proc = self._job_proc
+            self._job_cancel_event.set()
+        if pgid is not None:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        if proc is not None:
+            try:
+                proc.wait(timeout=1.5)
+            except Exception:
+                pass
+            if proc.poll() is not None:
+                with self._lock:
+                    self._job_reaped = True
+                    self._stop_state["child_reaped"] = True
+
+    def verify_sort_job(self, job_id: str, job_token: str) -> dict[str, Any]:
+        with self._lock:
+            active_id = self._active_job_id
+            active_tok = self._active_job_token
+        if not active_id or not active_tok or not job_id or not job_token:
+            return {"ok": False, "code": "invalid_job_token"}
+        id_ok = hmac.compare_digest(str(job_id).encode("utf-8"), str(active_id).encode("utf-8"))
+        tok_ok = hmac.compare_digest(str(job_token).encode("utf-8"), str(active_tok).encode("utf-8"))
+        if id_ok and tok_ok:
+            return {"ok": True, "job_id": active_id}
+        return {"ok": False, "code": "invalid_job_token"}
+
+    def _validate_sort_request(self, payload: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        kind = str(payload.get("kind") or "").strip().lower()
+        if kind not in ("scan_bin", "stage_a", "calibrate_bin", "pick_and_throw"):
+            raise BridgeError(400, "invalid_sort_kind", f"지원하지 않는 작업 종류입니다: {kind}")
+
+        bins = self.get_sort_bins_status()
+        spec: dict[str, Any] = {"kind": kind}
+
+        if kind in ("scan_bin", "stage_a", "calibrate_bin"):
+            bin_cls = str(payload.get("bin_cls") or "").strip().lower()
+            if bin_cls not in CLASS_TAG_IDS:
+                raise BridgeError(400, "invalid_bin_cls", "bin_cls는 pet/can/other 중 하나여야 합니다.")
+            profile = str(payload.get("profile") or ("long" if bin_cls in ("can", "pet") else "auto")).strip().lower()
+            if profile not in ("auto", "c45", "long"):
+                raise BridgeError(400, "invalid_profile", "profile은 auto/c45/long 중 하나여야 합니다.")
+            default_k_drag = 0.32 if bin_cls == "can" else (0.25 if bin_cls == "pet" else 0.25)
+            default_v_eff = 0.93 if bin_cls == "can" else 0.96
+            default_tau_lead = 0.310 if bin_cls == "can" else 0.305
+            default_tau_grip = 0.280 if bin_cls == "can" else 0.255
+            k_drag = _validate_sort_float(payload.get("k_drag", default_k_drag), "k_drag", 0.0, 1.0)
+            v_eff = _validate_sort_float(payload.get("v_eff", default_v_eff), "v_eff", 0.5, 1.5)
+            tau_lead_s = _validate_sort_float(payload.get("tau_lead_s", default_tau_lead), "tau_lead_s", 0.05, 0.80)
+            tau_gripper_s = _validate_sort_float(payload.get("tau_gripper_s", default_tau_grip), "tau_gripper_s", 0.05, 0.80)
+            if kind == "stage_a" and not bins[bin_cls]["scan_ready"]:
+                raise BridgeError(409, "scan_missing", f"{bin_cls.upper()} 통 스캔 결과가 없습니다. 먼저 통 스캔을 실행하세요.")
+            spec.update({
+                "bin_cls": bin_cls,
+                "tag_id": CLASS_TAG_IDS[bin_cls],
+                "profile": profile,
+                "k_drag": k_drag,
+                "v_eff": v_eff,
+                "tau_lead_s": tau_lead_s,
+                "tau_gripper_s": tau_gripper_s,
+            })
+            return kind, spec, bins
+
+        target_cls = str(payload.get("target_cls") or "auto").strip().lower()
+        if target_cls not in ("auto", "pet", "can", "other"):
+            raise BridgeError(400, "invalid_target_cls", "target_cls는 auto/pet/can/other 중 하나여야 합니다.")
+        dest_raw = str(payload.get("dest_bin_cls") or "").strip().lower()
+        dest_bin_cls = None if dest_raw in ("", "auto") else dest_raw
+        if dest_bin_cls is not None:
+            if dest_bin_cls not in CLASS_TAG_IDS:
+                raise BridgeError(400, "invalid_dest_bin", "dest_bin_cls는 pet/can/other 중 하나여야 합니다.")
+            if target_cls == "auto":
+                raise BridgeError(400, "dest_override_requires_class", "목적지 통 오버라이드는 단일 클래스 선택 시에만 가능합니다.")
+
+        target_xy_raw = payload.get("target_xy_mm")
+        target_xy_mm = None
+        if target_xy_raw is not None:
+            if target_cls == "auto":
+                raise BridgeError(400, "xy_requires_class", "좌표 지정 투척은 단일 클래스 선택 시에만 가능합니다.")
+            if not isinstance(target_xy_raw, list) or len(target_xy_raw) != 2:
+                raise BridgeError(400, "invalid_target_xy", "target_xy_mm는 [x, y] 배열이어야 합니다.")
+            tx = _validate_sort_float(target_xy_raw[0], "target_x_mm", 200.0, 620.0)
+            ty = _validate_sort_float(target_xy_raw[1], "target_y_mm", -280.0, 320.0)
+            target_xy_mm = [round(tx, 2), round(ty, 2)]
+
+        grasp_ma = int(_validate_sort_float(payload.get("grasp_current_ma", 300), "grasp_current_ma", 100, 400))
+        open_ma = int(_validate_sort_float(payload.get("open_current_ma", 300), "open_current_ma", 150, 660))
+        grasp_z_ov = None
+        if payload.get("grasp_z_override") not in (None, ""):
+            grasp_z_ov = _validate_sort_float(payload["grasp_z_override"], "grasp_z_override", 145.0, 260.0)
+        nominal_h = None
+        if payload.get("nominal_height_mm") not in (None, ""):
+            nominal_h = _validate_sort_float(payload["nominal_height_mm"], "nominal_height_mm", 25.0, 180.0)
+        elif target_cls in CLASS_NOMINAL_HEIGHT_MM:
+            nominal_h = CLASS_NOMINAL_HEIGHT_MM[target_cls]
+        trig_j5_ov = None
+        if payload.get("trig_j5_override") not in (None, ""):
+            trig_j5_ov = _validate_sort_float(payload["trig_j5_override"], "trig_j5_override", -120.0, 10.0)
+        vel_scale_ov = None
+        if payload.get("vel_scale_override") not in (None, ""):
+            vel_scale_ov = _validate_sort_float(payload["vel_scale_override"], "vel_scale_override", SORT_MIN_VEL_SCALE, SORT_LONG_MAX_VEL_SCALE)
+        match_radius_mm = _validate_sort_float(payload.get("target_match_radius_mm", 125.0), "target_match_radius_mm", 40.0, 200.0)
+        landing_rot = int(payload.get("landing_cam_rotate", 0))
+        if landing_rot not in (0, 90, 180, 270):
+            raise BridgeError(400, "invalid_landing_rotate", "landing_cam_rotate는 0/90/180/270 중 하나여야 합니다.")
+        landing_cam_enabled = bool(payload.get("landing_cam_enabled", True))
+        require_vision_verify = bool(payload.get("require_vision_verify", True))
+
+        if target_cls == "auto":
+            ready_cls = [c for c, info in bins.items() if info["stage_a_ready"]]
+            if not ready_cls:
+                raise BridgeError(409, "no_calibrated_bin", "보정 완료된(stage-a) 통이 하나도 없습니다. 먼저 통 스캔 및 빈손 보정을 실행하세요.")
+            if vel_scale_ov is not None:
+                _validate_vel_scale_for_profile(vel_scale_ov, "long")
+                _validate_vel_scale_for_profile(vel_scale_ov, "c45")
+            effective_bin = None
+        else:
+            effective_bin = dest_bin_cls or target_cls
+            if not bins[effective_bin]["stage_a_ready"]:
+                raise BridgeError(
+                    409,
+                    "bin_not_calibrated",
+                    f"{effective_bin.upper()} (TAG#{CLASS_TAG_IDS[effective_bin]}) 통의 Stage A 보정이 완료되지 않았습니다.",
+                )
+            if vel_scale_ov is not None:
+                _validate_vel_scale_for_profile(vel_scale_ov, str(bins[effective_bin]["profile"] or "c45"))
+
+        spec.update({
+            "target_cls": target_cls,
+            "dest_bin_cls": effective_bin,
+            "target_xy_mm": target_xy_mm,
+            "target_match_radius_mm": match_radius_mm,
+            "grasp_current_ma": grasp_ma,
+            "open_current_ma": open_ma,
+            "grasp_z_override": grasp_z_ov,
+            "nominal_height_mm": nominal_h,
+            "trig_j5_override": trig_j5_ov,
+            "vel_scale_override": vel_scale_ov,
+            "landing_cam_rotate": landing_rot,
+            "landing_cam_enabled": landing_cam_enabled,
+            "require_vision_verify": require_vision_verify,
+        })
+        return kind, spec, bins
+
+    def _begin_sort_job_locked(self, kind: str, spec: dict[str, Any], payload: dict[str, Any]) -> tuple[str, str, int]:
+        if self.control_mode != "live":
+            raise BridgeError(403, "readonly_mode", "관측 전용 모드에서는 분리배출 작업을 실행할 수 없습니다.")
+        if not self._job_reaped or self._active_job_id is not None:
+            raise BridgeError(409, "robot_busy", "이전 분리배출 작업이 아직 종료되지 않았습니다.")
+        cmd_id, gen = self._precheck_motion_locked(payload)
+        job_id = cmd_id
+        job_token = secrets.token_urlsafe(24)
+        self._busy = True
+        self._active_cmd_id = job_id
+        self._active_job_id = job_id
+        self._active_job_token = job_token
+        self._job_generation = gen
+        self._job_reaped = False
+        self._job_cancel_event.clear()
+        self._sort_job = {
+            "running": True,
+            "job_id": job_id,
+            "kind": kind,
+            "bin_cls": spec.get("bin_cls"),
+            "target_cls": spec.get("target_cls"),
+            "dest_bin_cls": spec.get("dest_bin_cls"),
+            "target_xy_mm": spec.get("target_xy_mm"),
+            "phase": "STARTING",
+            "message": "작업 프로세스 시작 중...",
+            "started_at": utc_iso(),
+            "finished_at": None,
+            "exit_code": None,
+            "ok": None,
+            "error": None,
+            "result": None,
+            "log_tail": [],
+            "params": dict(spec),
+        }
+        return job_id, job_token, gen
+
+    def _finish_sort_job_locked(self, job_id: str, exit_code: int | None, ok: bool, error: str | None = None, msg: str | None = None) -> None:
+        if self._active_job_id != job_id:
+            return
+        self._sort_job["running"] = False
+        self._sort_job["exit_code"] = exit_code
+        self._sort_job["ok"] = bool(ok)
+        self._sort_job["finished_at"] = utc_iso()
+        if error:
+            self._sort_job["error"] = str(error)[:240]
+        if msg:
+            self._sort_job["message"] = str(msg)[:240]
+        elif ok:
+            self._sort_job["phase"] = "DONE"
+        elif self._stop_latched:
+            self._sort_job["phase"] = "STOPPED"
+        elif self._sort_job.get("phase") not in ("NO_TARGET", "AMBIGUOUS_TARGET", "ABORTED"):
+            self._sort_job["phase"] = "FAILED"
+        self._active_job_id = None
+        self._active_job_token = None
+        self._job_proc = None
+        self._job_pgid = None
+        self._job_reaped = True
+        self._stop_state["child_reaped"] = True
+        self._busy = False
+        if self._active_cmd_id == job_id:
+            self._active_cmd_id = None
+        self._cmd_history[job_id] = {"cmd_id": job_id, "state": "done" if ok else f"exit_{exit_code}", "ts": utc_iso()}
+
+    def start_sort_job(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raise NotImplementedError
+
     def _record_alarm(self, level: int, group: int, index: int, msg: str = "", source: str = "topic") -> None:
         entry = {
             "ts": utc_iso(),
@@ -272,25 +776,41 @@ class BaseRobotBackend:
 
     def heartbeat(self, generation: int | None = None, armed: bool | None = None) -> dict[str, Any]:
         now = time.monotonic()
+        trigger_reason: str | None = None
         with self._lock:
             self._server_alive_mono = now
-            if generation is not None and int(generation) > self._generation:
-                self._generation = int(generation)
-            if armed is not None and not self._stop_latched and self.control_mode == "live":
-                self._armed = bool(armed)
-            elif self._stop_latched or self.control_mode != "live":
-                self._armed = False
-            return {"ok": True, "generation": self._generation, "armed": self._armed, "stop_latched": self._stop_latched}
+            if self._active_job_id is not None:
+                if armed is False:
+                    trigger_reason = "sort_job_disarmed"
+                elif generation is not None and int(generation) != self._job_generation:
+                    trigger_reason = "sort_job_generation_changed"
+            if trigger_reason is None:
+                if generation is not None and int(generation) > self._generation:
+                    self._generation = int(generation)
+                if armed is not None and not self._stop_latched and self.control_mode == "live":
+                    self._armed = bool(armed)
+                elif self._stop_latched or self.control_mode != "live":
+                    self._armed = False
+                snap = {"ok": True, "generation": self._generation, "armed": self._armed, "stop_latched": self._stop_latched}
+        if trigger_reason is not None:
+            self.estop("dashboard_deadman", trigger_reason)
+            with self._lock:
+                return {"ok": True, "generation": self._generation, "armed": False, "stop_latched": True, "estop_reason": trigger_reason}
+        return snap
 
-    def _check_watchdog_locked(self, now: float) -> None:
+    def _check_watchdog_locked(self, now: float) -> bool:
         if self._armed and (now - self._server_alive_mono) > SERVER_WATCHDOG_S:
             self._armed = False
             self._generation += 1
+            if self._active_job_id is not None:
+                return True
+        return False
 
     def _precheck_motion_locked(self, payload: dict[str, Any]) -> tuple[str, int]:
         if self.control_mode != "live":
             raise BridgeError(403, "readonly_mode", "브리지에 관측 전용(--control-mode readonly) 모드가 적용되어 있습니다.")
-        self._check_watchdog_locked(time.monotonic())
+        if self._check_watchdog_locked(time.monotonic()):
+            raise BridgeError(409, "watchdog_expired", "서버 감시 시간이 초과되어 무장 해제되었습니다.")
         deadline_mono = payload.get("deadline_mono")
         if deadline_mono is not None and time.monotonic() > float(deadline_mono):
             raise BridgeError(408, "command_expired", "명령 기한이 만료되어 실행하지 않았습니다.")
@@ -298,8 +818,8 @@ class BaseRobotBackend:
         if ros_source:
             if not self._ros_cmd_enabled:
                 raise BridgeError(403, "ros_cmd_disabled", "웹 대시보드에서 ROS 원격 토픽 명령이 차단되어 있습니다.")
-            if self._armed:
-                raise BridgeError(409, "web_operator_armed", "웹 작업자가 ARM 상태입니다. 먼저 무장 해제 후 ROS 명령을 보내세요.")
+            if self._armed or self._active_job_id is not None:
+                raise BridgeError(409, "web_operator_armed", "웹 작업자가 ARM 또는 분리배출 실행 중입니다.")
         else:
             req_gen = payload.get("generation")
             if req_gen is not None and int(req_gen) < self._generation:
@@ -311,8 +831,8 @@ class BaseRobotBackend:
         cmd_id = str(payload.get("cmd_id") or uuid.uuid4().hex[:12])
         if cmd_id in self._cmd_history:
             raise BridgeError(200, "duplicate_cmd", json.dumps(self._cmd_history[cmd_id]))
-        if self._busy:
-            raise BridgeError(409, "robot_busy", "이전 로봇/그리퍼 명령이 완료될 때까지 새 명령을 받을 수 없습니다.")
+        if self._busy or self._active_job_id is not None:
+            raise BridgeError(409, "robot_busy", "이전 로봇/그리퍼/분리배출 작업이 완료될 때까지 새 명령을 받을 수 없습니다.")
         req_gen = payload.get("generation")
         if not ros_source and req_gen is not None:
             self._generation = max(self._generation, int(req_gen))
@@ -420,6 +940,8 @@ def handle_ros_cmd_dict(backend: BaseRobotBackend, data: dict[str, Any]) -> dict
             res = backend.preset(fwd)
         elif op == "gripper":
             res = backend.gripper(fwd)
+        elif op == "sort_start":
+            raise BridgeError(403, "sort_ros_forbidden", "분리배출 작업은 웹 대시보드에서만 실행할 수 있습니다.")
         else:
             raise BridgeError(400, "unknown_op", f"지원하지 않는 op입니다: {op}")
         backend.record_ros_cmd(op, True, str(res.get("cmd_id") or "ok"), req_id)
@@ -445,6 +967,11 @@ class MockRobotBackend(BaseRobotBackend):
         ros_cmd_enabled: bool | None = None,
         ros_domain_id: int = 0,
         ros_peers_hint: list[str] | None = None,
+        project_root: Path | None = None,
+        runtime_dir: Path | None = None,
+        dashboard_port: int = 8090,
+        pin_file: Path | None = None,
+        allow_tmp_fallback: bool = False,
     ):
         super().__init__(
             control_mode,
@@ -452,9 +979,14 @@ class MockRobotBackend(BaseRobotBackend):
             ros_cmd_enabled=ros_cmd_enabled,
             ros_domain_id=ros_domain_id,
             ros_peers_hint=ros_peers_hint,
+            project_root=project_root,
+            runtime_dir=runtime_dir,
+            dashboard_port=dashboard_port,
+            pin_file=pin_file,
+            allow_tmp_fallback=allow_tmp_fallback,
         )
         self._posj = list(HOME_POSJ)
-        self._posx = [420.0, 0.0, 405.0, 0.0, 180.0, 0.0]
+        self._posx = [373.0, 0.0, 405.0, 0.0, 180.0, 0.0]
         self._robot_state = ROBOT_STATE_STANDBY
         self._robot_mode = 1
         self._drl_state = 1
@@ -462,16 +994,21 @@ class MockRobotBackend(BaseRobotBackend):
         self._gripper.update({"pulse": 0, "current_ma": 150, "hw_error": 0, "mode": 5, "firmware": 15, "updated_at": utc_iso()})
 
     def get_status(self) -> dict[str, Any]:
+        wd_estop = False
         with self._lock:
-            self._check_watchdog_locked(time.monotonic())
+            wd_estop = self._check_watchdog_locked(time.monotonic())
+        if wd_estop:
+            self.estop("server_watchdog", "서버 감시 시간 초과로 자동 정지")
+        with self._lock:
             fk_vals = _compute_fk_mm(self._posj)
-            return {
+            sort_meta = self._sort_meta_locked()
+            snap = {
                 "connected": True,
                 "mock": True,
                 "control_mode": self.control_mode,
                 "generation": self._generation,
                 "armed": self._armed,
-                "busy": self._busy,
+                "busy": bool(self._busy or self._active_job_id is not None),
                 "active_cmd_id": self._active_cmd_id,
                 "stop_latched": self._stop_latched,
                 "stop_state": dict(self._stop_state),
@@ -489,7 +1026,10 @@ class MockRobotBackend(BaseRobotBackend):
                 "gripper": dict(self._gripper),
                 "workspace_box_mm": WORKSPACE_BOX_MM,
                 **self._ros_meta_locked(),
+                **sort_meta,
             }
+        snap["sort_bins"] = self.get_sort_bins_status()
+        return snap
 
     def _schedule_finish(self, cmd_id: str, gen: int, new_posj: list[float] | None = None, new_posx: list[float] | None = None, new_pulse: int | None = None, delay_s: float = 0.25) -> None:
         def _done() -> None:
@@ -519,11 +1059,15 @@ class MockRobotBackend(BaseRobotBackend):
             self._generation += 1
             self._stop_latched = True
             self._armed = False
-            self._busy = False
-            self._active_cmd_id = None
+            self._stop_mono = time.monotonic()
+            self._job_cancel_event.set()
             if self._motion_timer is not None:
                 self._motion_timer.cancel()
                 self._motion_timer = None
+            had_job = self._active_job_id is not None
+            if not had_job:
+                self._busy = False
+                self._active_cmd_id = None
             self._robot_state = ROBOT_STATE_STANDBY
             self._drl_state = 1
             self._stop_state = {
@@ -531,22 +1075,134 @@ class MockRobotBackend(BaseRobotBackend):
                 "arm_stopped": True,
                 "drl_idle": True,
                 "gripper_verified": True,
+                "child_reaped": not had_job,
                 "actor": actor,
                 "reason": reason,
                 "requested_at": utc_iso(),
                 "error": None,
             }
+        if had_job:
+            with self._lock:
+                jt = self._job_thread
+            if jt is not None and jt is not threading.current_thread():
+                jt.join(timeout=1.5)
+            with self._lock:
+                if self._active_job_id is not None:
+                    self._finish_sort_job_locked(self._active_job_id, -9, False, error=f"STOP: {reason}", msg="정지 요청으로 중단됨")
+                self._stop_state["child_reaped"] = self._job_reaped
+        with self._lock:
             return {"ok": True, "generation": self._generation, "stop_state": dict(self._stop_state)}
 
     def reset_stop(self, actor: str) -> dict[str, Any]:
         with self._lock:
-            if self._busy:
-                raise BridgeError(409, "robot_busy", "동작 중에는 정지 잠금을 해제할 수 없습니다.")
+            if self._active_job_id is not None or not self._job_reaped or self._busy:
+                raise BridgeError(409, "robot_busy", "동작 중이거나 작업 종료 확인 전에는 정지 잠금을 해제할 수 없습니다.")
             self._stop_latched = False
             self._armed = False
             self._generation += 1
             self._stop_state["accepted"] = False
             return {"ok": True, "generation": self._generation, "stop_latched": False}
+
+    def start_sort_job(self, payload: dict[str, Any]) -> dict[str, Any]:
+        kind, spec, _bins = self._validate_sort_request(payload)
+        if kind in ("scan_bin", "stage_a", "calibrate_bin"):
+            self._invalidate_stage_a_cache(spec["bin_cls"])
+        with self._lock:
+            job_id, _job_token, gen = self._begin_sort_job_locked(kind, spec, payload)
+            self._robot_state = 2
+            self._drl_state = 0
+
+        def _sim() -> None:
+            try:
+                if kind == "pick_and_throw":
+                    phases = [
+                        ("PREFLIGHT", "사전 점검 완료 (Mock)"),
+                        ("VERIFY", f"대상 확인 중 ({spec.get('target_cls')})"),
+                        ("VIEW2", "View 2 정밀 재검출 (Mock)"),
+                        ("GRASP", "파지 실행 (Mock)"),
+                        ("THROW", f"투척 실행 → {spec.get('dest_bin_cls') or 'auto'} (Mock)"),
+                        ("RETURN_HOME", "HOME 복귀 중 (Mock)"),
+                    ]
+                elif kind == "scan_bin":
+                    phases = [("PREFLIGHT", "통 스캔 사전 점검 (Mock)"), ("SCAN", f"{spec['bin_cls'].upper()} 통 스캔 중 (Mock)")]
+                elif kind == "stage_a":
+                    phases = [("PREFLIGHT", "Stage A 사전 점검 (Mock)"), ("STAGE_A_SWING", f"{spec['bin_cls'].upper()} 빈손 보정 중 (Mock)")]
+                else:
+                    phases = [
+                        ("PREFLIGHT", "스캔+보정 사전 점검 (Mock)"),
+                        ("SCAN", f"{spec['bin_cls'].upper()} 통 스캔 중 (Mock)"),
+                        ("STAGE_A_SWING", f"{spec['bin_cls'].upper()} 빈손 보정 중 (Mock)"),
+                    ]
+                for ph, msg in phases:
+                    if self._job_cancel_event.wait(timeout=0.18):
+                        with self._lock:
+                            self._finish_sort_job_locked(job_id, -9, False, error="STOP requested", msg="정지 요청으로 중단됨")
+                        return
+                    with self._lock:
+                        if self._active_job_id != job_id:
+                            return
+                        self._sort_job["phase"] = ph
+                        self._sort_job["message"] = msg
+                        self._append_job_log_locked(f"SORT_EVENT {ph}: {msg}")
+
+                if kind in ("scan_bin", "calibrate_bin"):
+                    bcls = spec["bin_cls"]
+                    sc_path, _, _ = self._sort_cache_paths(bcls)
+                    _atomic_write_json(sc_path, {
+                        "ts": utc_iso(),
+                        "found": True,
+                        "scan": {"tag_id": CLASS_TAG_IDS[bcls], "pose_name": "MOCK_SCAN"},
+                        "plan_preview": {"R_bin_m": 1.45, "j1_throw_deg": 86.0, "feasible": True},
+                    })
+                if kind in ("stage_a", "calibrate_bin"):
+                    bcls = spec["bin_cls"]
+                    sc_path, sa_path, _ = self._sort_cache_paths(bcls)
+                    scan_sha = hashlib.sha256(sc_path.read_bytes()).hexdigest() if sc_path.is_file() else None
+                    _atomic_write_json(sa_path, {
+                        "ts": utc_iso(),
+                        "scan_sha256": scan_sha,
+                        "ok": True,
+                        "tag_id": CLASS_TAG_IDS[bcls],
+                        "refined_plan": {
+                            "feasible": True,
+                            "profile": "long" if spec["profile"] == "auto" else spec["profile"],
+                            "vel_scale": 0.65,
+                            "trig_j5_deg": -90.0,
+                            "R_bin_m": 1.45,
+                            "j1_throw_deg": 86.0,
+                        },
+                    })
+                with self._lock:
+                    if self._active_job_id == job_id:
+                        self._robot_state = ROBOT_STATE_STANDBY
+                        self._drl_state = 1
+                        self._handle_sort_event_locked({
+                            "phase": "DONE",
+                            "message": f"Mock {kind} 완료",
+                            "ok": True,
+                            "target_cls": spec.get("target_cls") or spec.get("bin_cls"),
+                            "fired": 1 if kind == "pick_and_throw" else 0,
+                            "v_flange_peak_mps": 1.80 if kind == "pick_and_throw" else None,
+                        })
+                        self._finish_sort_job_locked(job_id, 0, True, msg=f"Mock {kind} 완료")
+            except Exception as exc:
+                with self._lock:
+                    self._robot_state = ROBOT_STATE_STANDBY
+                    self._drl_state = 1
+                    self._finish_sort_job_locked(job_id, 1, False, error=str(exc), msg=f"Mock 오류: {exc}")
+
+        t = threading.Thread(target=_sim, name=f"mock_sort_{job_id}", daemon=True)
+        with self._lock:
+            self._job_thread = t
+        t.start()
+        return {"ok": True, "accepted": True, "job_id": job_id, "generation": gen, "kind": kind}
+
+    def stop(self) -> None:
+        self._job_cancel_event.set()
+        with self._lock:
+            jt = self._job_thread
+        if jt is not None:
+            jt.join(timeout=1.5)
 
     def move_joint(self, payload: dict[str, Any]) -> dict[str, Any]:
         posj = payload.get("posj_deg")
@@ -612,6 +1268,8 @@ class MockRobotBackend(BaseRobotBackend):
         action = str(payload.get("action", "")).strip().lower()
         if action == "read":
             with self._lock:
+                if self._active_job_id is not None:
+                    raise BridgeError(409, "robot_busy", "분리배출 작업 실행 중에는 그리퍼 조회를 할 수 없습니다.")
                 self._gripper["updated_at"] = utc_iso()
                 return {"ok": True, "action": "read", "gripper": dict(self._gripper)}
         if action == "open":
@@ -641,6 +1299,11 @@ class RosRobotBackend(BaseRobotBackend):
         ros_cmd_enabled: bool | None = None,
         ros_domain_id: int = 0,
         ros_peers_hint: list[str] | None = None,
+        project_root: Path | None = None,
+        runtime_dir: Path | None = None,
+        dashboard_port: int = 8090,
+        pin_file: Path | None = None,
+        allow_tmp_fallback: bool = True,
     ):
         super().__init__(
             control_mode,
@@ -648,6 +1311,11 @@ class RosRobotBackend(BaseRobotBackend):
             ros_cmd_enabled=ros_cmd_enabled,
             ros_domain_id=ros_domain_id,
             ros_peers_hint=ros_peers_hint,
+            project_root=project_root,
+            runtime_dir=runtime_dir,
+            dashboard_port=dashboard_port,
+            pin_file=pin_file,
+            allow_tmp_fallback=allow_tmp_fallback,
         )
         self.ns = namespace.rstrip("/")
         self._stop_event = threading.Event()
@@ -666,6 +1334,7 @@ class RosRobotBackend(BaseRobotBackend):
         self._robot_state: int | None = None
         self._robot_mode: int | None = None
         self._drl_state: int | None = None
+        self._drl_state_mono: float = 0.0
         self._connected: bool = False
         self._last_error: str | None = None
         self._inflight: dict[str, bool] = {}
@@ -685,6 +1354,7 @@ class RosRobotBackend(BaseRobotBackend):
         self._thread.start()
 
     def stop(self) -> None:
+        self._kill_job_proc_group()
         self._stop_event.set()
         if self._wake_gc is not None:
             try:
@@ -809,14 +1479,24 @@ class RosRobotBackend(BaseRobotBackend):
         arm_settled = (
             self._robot_state == ROBOT_STATE_STANDBY
             and self._stable_count >= STABLE_SAMPLES_REQUIRED
+            and self._posj_mono > self._stop_mono
             and (now - self._posj_mono) < 1.0
         )
-        drl_idle = self._drl_state in DRL_IDLE_STATES if self._drl_state is not None else False
+        drl_idle = (
+            self._drl_state in DRL_IDLE_STATES
+            and self._drl_state_mono > self._stop_mono
+            if self._drl_state is not None
+            else False
+        )
         if self._stop_latched and self._stop_state.get("accepted"):
             if arm_settled:
                 self._stop_state["arm_stopped"] = True
             if drl_idle:
                 self._stop_state["drl_idle"] = True
+            self._stop_state["child_reaped"] = self._job_reaped
+        if self._active_job_id is not None:
+            # Never clear busy via intermediate settles while a sort_task subprocess owns the robot.
+            return
         if self._busy and self._drl_mode is None and arm_settled and drl_idle:
             self._busy = False
             if self._active_cmd_id and self._active_cmd_id in self._cmd_history:
@@ -904,10 +1584,13 @@ class RosRobotBackend(BaseRobotBackend):
 
     def _poll_tick(self) -> None:
         now = time.monotonic()
+        wd_estop = False
         with self._lock:
-            self._check_watchdog_locked(now)
+            wd_estop = self._check_watchdog_locked(now)
             if self._posj_mono and (now - self._posj_mono) > 3.0:
                 self._connected = False
+        if wd_estop:
+            self.estop("server_watchdog", "서버 감시 시간 초과로 자동 정지")
 
         if not self._clients["robot_state"].service_is_ready():
             with self._lock:
@@ -923,7 +1606,8 @@ class RosRobotBackend(BaseRobotBackend):
         with self._lock:
             drl_mode = self._drl_mode
             drl_state = self._drl_state
-        if drl_mode is not None and drl_state in DRL_IDLE_STATES:
+            job_running = self._active_job_id is not None
+        if not job_running and drl_mode is not None and drl_state in DRL_IDLE_STATES:
             self._call_async_once(
                 "get_reg",
                 self._srv_types["get_reg"].Request(address=15, timeout_ms=500),
@@ -964,6 +1648,7 @@ class RosRobotBackend(BaseRobotBackend):
             if res is not None:
                 with self._lock:
                     self._drl_state = int(res.drl_state)
+                    self._drl_state_mono = time.monotonic()
                     self._check_settle_locked(time.monotonic())
         except Exception:
             pass
@@ -1003,6 +1688,8 @@ class RosRobotBackend(BaseRobotBackend):
             marker = (int(res.value) >> 24) & 0xFF
             if marker in (240, 241, 242, 244, 250):
                 with self._lock:
+                    if self._active_job_id is not None:
+                        return
                     self._gripper["status_code"] = marker
                     self._gripper["updated_at"] = utc_iso()
                     self._drl_mode = None
@@ -1024,16 +1711,20 @@ class RosRobotBackend(BaseRobotBackend):
             self._pending_cmd = None
 
         if stop_req is not None:
+            called_any = False
             cli_ms = self._clients.get("move_stop")
             if cli_ms is not None and cli_ms.service_is_ready():
                 cli_ms.call_async(self._srv_types["move_stop"].Request(stop_mode=1))
+                called_any = True
             cli_ds = self._clients.get("drl_stop")
             if cli_ds is not None and cli_ds.service_is_ready():
                 cli_ds.call_async(self._srv_types["drl_stop"].Request(stop_mode=1))
+                called_any = True
             with self._lock:
                 self._drl_mode = None
                 self._drl_active_cmd_id = None
-                self._stop_state["accepted"] = True
+                self._stop_state["accepted"] = called_any
+                self._stop_state["error"] = None if called_any else "stop_services_not_ready"
             stop_req["event"].set()
             return
 
@@ -1142,19 +1833,25 @@ class RosRobotBackend(BaseRobotBackend):
             raise cmd_req["error"]
 
     def get_status(self) -> dict[str, Any]:
+        wd_estop = False
         with self._lock:
             now = time.monotonic()
-            self._check_watchdog_locked(now)
+            wd_estop = self._check_watchdog_locked(now)
+        if wd_estop:
+            self.estop("server_watchdog", "서버 감시 시간 초과로 자동 정지")
+        with self._lock:
+            now = time.monotonic()
             posj = [round(v, 3) for v in self._posj] if self._posj is not None else None
             posj_age = round(now - self._posj_mono, 2) if self._posj_mono else None
             fk_vals = _compute_fk_mm(self._posj) if self._posj is not None else None
-            return {
+            sort_meta = self._sort_meta_locked()
+            snap = {
                 "connected": self._connected,
                 "mock": False,
                 "control_mode": self.control_mode,
                 "generation": self._generation,
                 "armed": self._armed,
-                "busy": self._busy,
+                "busy": bool(self._busy or self._active_job_id is not None),
                 "active_cmd_id": self._active_cmd_id,
                 "stop_latched": self._stop_latched,
                 "stop_state": dict(self._stop_state),
@@ -1173,23 +1870,30 @@ class RosRobotBackend(BaseRobotBackend):
                 "workspace_box_mm": WORKSPACE_BOX_MM,
                 "last_error": self._last_error,
                 **self._ros_meta_locked(),
+                **sort_meta,
             }
+        snap["sort_bins"] = self.get_sort_bins_status()
+        return snap
 
     def estop(self, actor: str, reason: str) -> dict[str, Any]:
         with self._lock:
             self._generation += 1
             self._stop_latched = True
             self._armed = False
+            self._stable_count = 0
+            self._stop_mono = time.monotonic()
             self._stop_state = {
-                "accepted": True,
+                "accepted": False,
                 "arm_stopped": False,
                 "drl_idle": False,
                 "gripper_verified": False,
+                "child_reaped": self._job_reaped,
                 "actor": actor,
                 "reason": reason,
                 "requested_at": utc_iso(),
                 "error": None,
             }
+        self._kill_job_proc_group()
         event = threading.Event()
         with self._cmd_slot_lock:
             self._pending_cmd = None
@@ -1197,14 +1901,20 @@ class RosRobotBackend(BaseRobotBackend):
         self._wake()
         event.wait(timeout=1.5)
         with self._lock:
+            self._stop_state["child_reaped"] = self._job_reaped
             return {"ok": True, "generation": self._generation, "stop_state": dict(self._stop_state)}
 
     def reset_stop(self, actor: str) -> dict[str, Any]:
         with self._lock:
+            if self._active_job_id is not None or not self._job_reaped:
+                raise BridgeError(409, "job_still_running", "분리배출 프로세스 종료 확인 전에는 정지 잠금을 해제할 수 없습니다.")
             if self._busy:
                 raise BridgeError(409, "robot_busy", "동작 중에는 정지 잠금을 해제할 수 없습니다.")
             if self._robot_state is not None and self._robot_state != ROBOT_STATE_STANDBY:
                 raise BridgeError(409, "robot_not_standby", "로봇이 STANDBY 상태가 아닙니다. 펜던트를 먼저 확인하세요.")
+            if self._connected and self._stop_state.get("accepted"):
+                if not (self._stop_state.get("arm_stopped") and self._stop_state.get("drl_idle")):
+                    raise BridgeError(409, "stop_not_verified", "정지 이후 새 STANDBY·관절 안정·DRL 유휴 확인 대기 중입니다.")
             self._stop_latched = False
             self._armed = False
             self._generation += 1
@@ -1299,11 +2009,162 @@ class RosRobotBackend(BaseRobotBackend):
             raise BridgeError(400, "unknown_preset", "사전 검증된 기본 자세는 'home'만 허용됩니다.")
         return self.move_joint({**payload, "posj_deg": HOME_POSJ})
 
+    def _build_sort_commands(self, kind: str, spec: dict[str, Any], bins: dict[str, dict[str, Any]], job_id: str) -> list[tuple[str, list[str]]]:
+        base = [
+            sys.executable, "-u", "-m", "sort_task",
+            "--ns", self.ns,
+            "--dashboard-port", str(self.dashboard_port),
+            "--pin-file", str(self.pin_file),
+            "--dashboard-job-id", job_id,
+        ]
+        if kind in ("scan_bin", "stage_a", "calibrate_bin"):
+            bcls = spec["bin_cls"]
+            sc_path, sa_path, ov_path = self._sort_cache_paths(bcls)
+            cmds: list[tuple[str, list[str]]] = []
+            if kind in ("scan_bin", "calibrate_bin"):
+                cmds.append(("scan-bin", [
+                    *base, "scan-bin",
+                    "--target-tag-id", str(spec["tag_id"]),
+                    "--profile", str(spec["profile"]),
+                    "--k-drag", str(spec["k_drag"]),
+                    "--v-eff", str(spec["v_eff"]),
+                    "--tau-lead-s", str(spec["tau_lead_s"]),
+                    "--out-json", str(sc_path),
+                    "--overlay-out", str(ov_path),
+                ]))
+            if kind in ("stage_a", "calibrate_bin"):
+                in_scan = str(sc_path) if kind == "calibrate_bin" else str(bins[bcls]["scan_path"])
+                cmds.append(("stage-a", [
+                    *base, "stage-a",
+                    "--scan-json", in_scan,
+                    "--profile", str(spec["profile"]),
+                    "--k-drag", str(spec["k_drag"]),
+                    "--v-eff", str(spec["v_eff"]),
+                    "--tau-lead-s", str(spec["tau_lead_s"]),
+                    "--tau-gripper-s", str(spec["tau_gripper_s"]),
+                    "--out-json", str(sa_path),
+                ]))
+            return cmds
+
+        tcls = spec["target_cls"]
+        cmd = [*base, "pick-and-throw", "--target-cls", tcls]
+        if tcls == "auto":
+            for c_name in ("pet", "can", "other"):
+                p = bins[c_name].get("stage_a_path")
+                if p and bins[c_name]["stage_a_ready"]:
+                    cmd.extend([f"--stage-a-{c_name}", str(p)])
+        else:
+            eff = spec["dest_bin_cls"] or tcls
+            cmd.extend(["--stage-a-json", str(bins[eff]["stage_a_path"])])
+        if spec.get("target_xy_mm") is not None:
+            cmd.extend(["--target-xy-mm", str(spec["target_xy_mm"][0]), str(spec["target_xy_mm"][1])])
+            cmd.extend(["--target-match-radius-mm", str(spec["target_match_radius_mm"])])
+        cmd.extend(["--grasp-current-ma", str(spec["grasp_current_ma"])])
+        cmd.extend(["--open-current-ma", str(spec["open_current_ma"])])
+        if spec.get("nominal_height_mm") is not None:
+            cmd.extend(["--nominal-height-mm", str(spec["nominal_height_mm"])])
+        if spec.get("grasp_z_override") is not None:
+            cmd.extend(["--grasp-z-override", str(spec["grasp_z_override"])])
+        if spec.get("trig_j5_override") is not None:
+            cmd.extend(["--trig-j5-override", str(spec["trig_j5_override"])])
+        if spec.get("vel_scale_override") is not None:
+            cmd.extend(["--vel-scale-override", str(spec["vel_scale_override"])])
+        cmd.extend(["--landing-cam-rotate", str(spec["landing_cam_rotate"])])
+        if not spec.get("landing_cam_enabled", True):
+            cmd.append("--no-landing-cam")
+        if spec.get("require_vision_verify", True):
+            cmd.append("--require-vision-verify")
+        return [("pick-and-throw", cmd)]
+
+    def start_sort_job(self, payload: dict[str, Any]) -> dict[str, Any]:
+        kind, spec, bins = self._validate_sort_request(payload)
+        with self._lock:
+            self._require_idle_ready_locked()
+            job_id, job_token, gen = self._begin_sort_job_locked(kind, spec, payload)
+        if kind in ("scan_bin", "stage_a", "calibrate_bin"):
+            self._invalidate_stage_a_cache(spec["bin_cls"])
+        cmds = self._build_sort_commands(kind, spec, bins, job_id)
+        sort_py_parts = [
+            str(self.project_root / "src" / "sort_motion"),
+            str(self.project_root / "src" / "sort_perception"),
+            str(self.project_root / "src" / "sort_task"),
+        ]
+        child_env = dict(os.environ)
+        existing_pp = child_env.get("PYTHONPATH", "")
+        child_env["PYTHONPATH"] = ":".join(sort_py_parts + ([existing_pp] if existing_pp else []))
+        child_env["SORT_DASHBOARD_JOB_TOKEN"] = job_token
+        child_env["PYTHONUNBUFFERED"] = "1"
+
+        def _runner() -> None:
+            rc = 1
+            err_msg: str | None = None
+            try:
+                for step_name, cmd in cmds:
+                    if self._job_cancel_event.is_set():
+                        rc = -9
+                        err_msg = "정지 요청으로 중단됨"
+                        break
+                    with self._lock:
+                        self._sort_job["message"] = f"{step_name} 실행 중..."
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        bufsize=1,
+                        env=child_env,
+                        cwd=str(self.project_root),
+                        start_new_session=True,
+                    )
+                    with self._lock:
+                        self._job_proc = proc
+                        self._job_pgid = proc.pid
+                    assert proc.stdout is not None
+                    for raw_line in proc.stdout:
+                        line = raw_line.rstrip()
+                        if line.startswith("SORT_EVENT "):
+                            try:
+                                ev = json.loads(line[len("SORT_EVENT "):])
+                                with self._lock:
+                                    self._handle_sort_event_locked(ev)
+                            except Exception:
+                                pass
+                        with self._lock:
+                            self._append_job_log_locked(line)
+                    proc.wait(timeout=10.0)
+                    rc = int(proc.returncode)
+                    if rc != 0:
+                        err_msg = f"{step_name} 종료 코드 {rc}"
+                        break
+            except Exception as exc:
+                rc = 1
+                err_msg = str(exc)[:220]
+            finally:
+                with self._lock:
+                    if rc != 0 and self._job_proc is not None and self._job_proc.poll() is None:
+                        try:
+                            os.killpg(self._job_proc.pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                        try:
+                            self._job_proc.wait(timeout=1.0)
+                        except Exception:
+                            pass
+                    self._finish_sort_job_locked(job_id, rc, ok=(rc == 0), error=err_msg)
+
+        t = threading.Thread(target=_runner, name=f"sort_job_{job_id}", daemon=True)
+        with self._lock:
+            self._job_thread = t
+        t.start()
+        return {"ok": True, "accepted": True, "job_id": job_id, "generation": gen, "kind": kind}
+
     def gripper(self, payload: dict[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action", "")).strip().lower()
         if action == "read":
             code = render_read_config_drl(read_timeout_s=0.4, page_hold_s=0.2)
             with self._lock:
+                if self._active_job_id is not None:
+                    raise BridgeError(409, "robot_busy", "분리배출 작업 실행 중에는 그리퍼 조회를 할 수 없습니다.")
                 self._require_idle_ready_locked()
                 if self._busy:
                     raise BridgeError(409, "robot_busy", "다른 작업이 진행 중입니다.")
@@ -1416,6 +2277,11 @@ def make_handler(backend: BaseRobotBackend, token: str):
                     return self._send_json(202, backend.preset(payload))
                 if path == "/gripper":
                     return self._send_json(202, backend.gripper(payload))
+                if path == "/sort/start":
+                    return self._send_json(202, backend.start_sort_job(payload))
+                if path == "/sort/verify_job":
+                    res = backend.verify_sort_job(str(payload.get("job_id", "")), str(payload.get("job_token", "")))
+                    return self._send_json(200 if res.get("ok") else 403, res)
                 return self._send_json(404, {"ok": False, "code": "not_found"})
             except BridgeError as exc:
                 if exc.code == "duplicate_cmd":
@@ -1450,6 +2316,10 @@ def main() -> int:
     ap.add_argument("--ros-peers-hint", default="192.168.204.91,100.85.179.22")
     ap.add_argument("--token-file", default="/tmp/final-project-dashboard/bridge_token")
     ap.add_argument("--alarm-log", default="/tmp/final-project-dashboard/alarms.jsonl")
+    ap.add_argument("--project-root", default=str(_REPO_ROOT))
+    ap.add_argument("--runtime-dir", default="/tmp/final-project-dashboard")
+    ap.add_argument("--dashboard-port", type=int, default=8090)
+    ap.add_argument("--pin-file", default="/tmp/final-project-dashboard/pin.txt")
     ap.add_argument("--mock", action="store_true")
     args = ap.parse_args()
 
@@ -1464,6 +2334,11 @@ def main() -> int:
             ros_cmd_enabled=ros_cmd_enabled,
             ros_domain_id=args.ros_domain_id,
             ros_peers_hint=peers_hint,
+            project_root=Path(args.project_root),
+            runtime_dir=Path(args.runtime_dir),
+            dashboard_port=args.dashboard_port,
+            pin_file=Path(args.pin_file),
+            allow_tmp_fallback=False,
         )
         if args.mock
         else RosRobotBackend(
@@ -1473,6 +2348,11 @@ def main() -> int:
             ros_cmd_enabled=ros_cmd_enabled,
             ros_domain_id=args.ros_domain_id,
             ros_peers_hint=peers_hint,
+            project_root=Path(args.project_root),
+            runtime_dir=Path(args.runtime_dir),
+            dashboard_port=args.dashboard_port,
+            pin_file=Path(args.pin_file),
+            allow_tmp_fallback=True,
         )
     )
     backend.start()

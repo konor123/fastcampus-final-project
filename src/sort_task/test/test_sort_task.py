@@ -58,6 +58,26 @@ class TestSortTask(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             guards.evaluate_preflight_dashboard({"lock": {"armed": True}, "vision": {"connected": True, "serial_ok": True}})
         with self.assertRaises(RuntimeError):
+            guards.evaluate_preflight_dashboard({
+                "lock": {"armed": False},
+                "robot": {"sort_job": {"running": True, "job_id": "job123"}},
+                "vision": {"connected": True, "serial_ok": True},
+            })
+        # Managed job_id permits armed only when matching active sort_job
+        managed = {
+            "lock": {"armed": True, "stop_latched": False},
+            "robot": {"sort_job": {"running": True, "job_id": "job123"}, "stop_latched": False},
+            "vision": {"connected": True, "serial_ok": True, "frame_id": 99},
+        }
+        self.assertEqual(guards.evaluate_preflight_dashboard(managed, allow_armed_job_id="job123")["vision_frame_id"], 99)
+        with self.assertRaises(RuntimeError):
+            guards.evaluate_preflight_dashboard(managed, allow_armed_job_id="other-job")
+        with self.assertRaises(RuntimeError):
+            guards.evaluate_preflight_dashboard(
+                {**managed, "lock": {"armed": True, "stop_latched": True}},
+                allow_armed_job_id="job123",
+            )
+        with self.assertRaises(RuntimeError):
             guards.evaluate_preflight_dashboard({"lock": {}, "vision": {"connected": True, "serial_ok": False}})
 
         guards.evaluate_preflight_robot_state({"robot_state": 1})
@@ -116,6 +136,43 @@ class TestSortTask(unittest.TestCase):
         )
         self.assertFalse(gv_pet["vision_ok"])
         self.assertTrue(passed_pet)
+
+        # require_vision=True gates on vision_ok
+        _, failed_vision = guards.evaluate_grasp_verify(
+            {"pos_pulse": 405, "cur_ma": 299},
+            {"pos_pulse": 405, "cur_ma": 299},
+            [{"cls_name": "can", "conf": 0.90, "xyxy": [620, 380, 660, 420]}],
+            (640.0, 400.0),
+            target_cls="can",
+            require_vision=True,
+        )
+        self.assertFalse(failed_vision)
+        _, ok_vision = guards.evaluate_grasp_verify(
+            {"pos_pulse": 405, "cur_ma": 299},
+            {"pos_pulse": 405, "cur_ma": 299},
+            [],
+            (640.0, 400.0),
+            target_cls="can",
+            require_vision=True,
+        )
+        self.assertTrue(ok_vision)
+
+        # validate_stage_a_doc
+        ok_doc, _ = guards.validate_stage_a_doc(
+            {"ok": True, "tag_id": 1, "refined_plan": {"feasible": True, "profile": "long", "vel_scale": 0.65}},
+            expected_tag_id=1,
+        )
+        self.assertTrue(ok_doc)
+        bad_tag, _ = guards.validate_stage_a_doc(
+            {"ok": True, "tag_id": 0, "refined_plan": {"feasible": True, "profile": "long", "vel_scale": 0.65}},
+            expected_tag_id=1,
+        )
+        self.assertFalse(bad_tag)
+        bad_vs, _ = guards.validate_stage_a_doc(
+            {"ok": True, "tag_id": 1, "refined_plan": {"feasible": True, "profile": "long", "vel_scale": 0.99}},
+            expected_tag_id=1,
+        )
+        self.assertFalse(bad_vs)
 
     def test_records_landing_cam_and_poses(self) -> None:
         self.assertEqual(len(poses.SCAN_Y_POSES), 10)
@@ -177,6 +234,28 @@ class TestSortTask(unittest.TestCase):
         self.assertEqual(a_pet.target_cls, "pet")
         self.assertEqual(a_pet.nominal_height_mm, 68.0)
         self.assertEqual(a_pet.grasp_z_override, 158.0)
+
+        a_auto = parser.parse_args(
+            [
+                "--dashboard-job-id", "job-abc",
+                "pick-and-throw",
+                "--target-cls", "auto",
+                "--require-vision-verify",
+                "--no-landing-cam",
+                "--target-match-radius-mm", "110.0",
+            ]
+        )
+        self.assertEqual(a_auto.dashboard_job_id, "job-abc")
+        self.assertEqual(a_auto.target_cls, "auto")
+        self.assertTrue(a_auto.require_vision_verify)
+        self.assertTrue(a_auto.no_landing_cam)
+        self.assertEqual(a_auto.target_match_radius_mm, 110.0)
+
+        a_xy = parser.parse_args(
+            ["pick-and-throw", "--target-cls", "other", "--target-xy-mm", "410.5", "-20.0"]
+        )
+        self.assertEqual(a_xy.target_cls, "other")
+        self.assertEqual(a_xy.target_xy_mm, [410.5, -20.0])
 
 
 if __name__ == "__main__":

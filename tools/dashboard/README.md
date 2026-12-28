@@ -32,7 +32,8 @@ bash tools/dashboard/stop_legionpc.sh
 
 ## 팀 접속 및 권한 확인
 
-- 런타임 팀 PIN은 `/tmp/final-project-dashboard/pin.txt`(권한 `0600`)에 생성되며 저장소나 로그에 기록하지 않습니다.
+- 고정 팀 PIN은 `~/.config/final-project-dashboard/pin.txt`(디렉터리 `0700`, 파일 `0600`)에 저장되어 재부팅·재시작 후에도 그대로 유지됩니다. 기존 CLI(`sort_task`, `tools/throw_bench`) 호환을 위해 실행 시 `/tmp/final-project-dashboard/pin.txt`(`0600`)에 동일하게 미러링되며, 저장소나 로그에는 기록하지 않습니다.
+- PIN을 변경할 때는 `~/.config/final-project-dashboard/pin.txt`를 수정하거나 `DASHBOARD_PIN=<새PIN> bash tools/dashboard/start_legionpc.sh`로 기동합니다.
 - 제어권 임대 시간은 `90초`, ARM 독립 감시 시간은 `30초`이며, 탭이 숨김 상태로 전환되면 자동 무장 해제됩니다.
 - 상단 **즉시 정지 (웹 STOP 요청)** 버튼은 제어권·ARM 없이 로그인된 모든 팀원(및 직접 LAN/Tailscale 접속)이 즉시 호출할 수 있으며, 물리 펜던트 비상정지 스위치와 별개의 소프트웨어 정지 요청입니다.
 

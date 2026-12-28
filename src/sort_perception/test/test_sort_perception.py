@@ -206,6 +206,98 @@ class TestSortPerception(unittest.TestCase):
             )
         )
 
+    def test_multi_class_and_xy_target_selection(self) -> None:
+        K = np.array([[645.0, 0.0, 640.0], [0.0, 645.0, 400.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        dist = np.zeros(5, dtype=np.float64)
+        T_bc = np.eye(4, dtype=np.float64)
+        T_bc[:3, :3] = np.diag([1.0, -1.0, -1.0])
+        T_bc[:3, 3] = [0.40, 0.0, 0.485]
+
+        # Multi-class auto selection picks most isolated allowed candidate
+        dets = [
+            {"cls_name": "pet", "conf": 0.90, "xyxy": [610, 350, 670, 450], "overlap_gap": 0.40},
+            {"cls_name": "can", "conf": 0.88, "xyxy": [675, 360, 735, 440], "overlap_gap": 0.40},
+            {"cls_name": "other", "conf": 0.92, "xyxy": [420, 360, 480, 440], "overlap_gap": 0.50},
+        ]
+        sel_cp = can_locator.select_isolated_target(dets, K, dist, T_bc, allowed_classes=("can", "pet"))
+        self.assertIn(sel_cp["cls_name"], ("can", "pet"))
+        sel_all = can_locator.select_isolated_target(dets, K, dist, T_bc, allowed_classes=("can", "pet", "other"))
+        self.assertEqual(sel_all["cls_name"], "other")
+
+        with self.assertRaises(can_locator.NoTargetFoundError):
+            can_locator.select_isolated_target(
+                [{"cls_name": "other", "conf": 0.95, "xyxy": [610, 370, 670, 430]}],
+                K,
+                dist,
+                T_bc,
+                allowed_classes=("can", "pet"),
+            )
+
+        # XY selection matches unique target inside grasp zone
+        z_est_mm = -25.7 + 105.0
+        can_sel = can_locator.select_target_near_xy(
+            [{"cls_name": "can", "conf": 0.91, "xyxy": [610, 370, 670, 430]}],
+            (400.0, 0.0),
+            K,
+            dist,
+            T_bc,
+            z_est_mm=z_est_mm,
+            target_cls="can",
+        )
+        self.assertEqual(can_sel["cls_name"], "can")
+        self.assertLess(can_sel["err_mm"], 5.0)
+
+        # Out-of-grasp-zone target rejected
+        with self.assertRaises(can_locator.NoTargetFoundError):
+            can_locator.select_target_near_xy(
+                [{"cls_name": "can", "conf": 0.91, "xyxy": [50, 370, 110, 430]}],
+                (50.0, 0.0),
+                K,
+                dist,
+                T_bc,
+                z_est_mm=z_est_mm,
+                target_cls="can",
+            )
+
+        # Two close same-class candidates rejected as ambiguous
+        amb_dets = [
+            {"cls_name": "can", "conf": 0.91, "xyxy": [610, 370, 670, 430]},
+            {"cls_name": "can", "conf": 0.89, "xyxy": [630, 370, 690, 430]},
+        ]
+        with self.assertRaises(can_locator.AmbiguousTargetError):
+            can_locator.select_target_near_xy(
+                amb_dets,
+                (406.0, 0.0),
+                K,
+                dist,
+                T_bc,
+                z_est_mm=z_est_mm,
+                target_cls="can",
+            )
+        with self.assertRaises(can_locator.AmbiguousTargetError):
+            can_locator.pick_matching_can(
+                amb_dets,
+                (406.0, 0.0),
+                z_est_mm / 1000.0,
+                K,
+                dist,
+                T_bc,
+                target_cls="can",
+                require_unique=True,
+            )
+        # Default require_unique=False preserves legacy matching behavior
+        legacy_pick = can_locator.pick_matching_can(
+            amb_dets,
+            (406.0, 0.0),
+            z_est_mm / 1000.0,
+            K,
+            dist,
+            T_bc,
+            target_cls="can",
+            require_unique=False,
+        )
+        self.assertIsNotNone(legacy_pick)
+
 
 if __name__ == "__main__":
     unittest.main()

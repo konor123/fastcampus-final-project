@@ -171,3 +171,31 @@ class LocalDashboardClient:
         if len(frames) < n:
             raise RuntimeError(f"프레임 {n}장 수집 실패 ({len(frames)}장)")
         return frames
+
+    def verify_sort_job(self, job_id: str, job_token: str) -> bool:
+        """Verify one-time bridge-issued sort job credentials over loopback."""
+        if not job_id or not job_token:
+            return False
+        conn = self._conn(timeout=4.0)
+        try:
+            body = json.dumps({"job_id": str(job_id), "job_token": str(job_token)}).encode("utf-8")
+            conn.request(
+                "POST",
+                "/api/internal/verify_sort_job",
+                body=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": self._cookie or "",
+                    "Origin": f"http://{self.host}:{self.port}",
+                },
+            )
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status != 200:
+                return False
+            parsed = json.loads(raw.decode("utf-8")) if raw else {}
+            return bool(parsed.get("ok"))
+        except Exception:
+            return False
+        finally:
+            conn.close()

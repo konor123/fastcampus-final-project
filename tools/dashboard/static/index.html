@@ -49,6 +49,28 @@
     </form>
   </div>
 
+  <div id="calibConfirmModal" class="login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="calibConfirmTitle">
+    <div class="login-card">
+      <h2 id="calibConfirmTitle">통 보정 실행 확인</h2>
+      <p id="calibConfirmDesc" class="login-sub">Stage A는 실제로 빈손 투척 스윙을 수행합니다. 작업 반경이 비어 있는지 확인한 뒤 실행하세요.</p>
+      <div class="modal-actions">
+        <button id="calibCancelBtn" type="button" class="btn">취소</button>
+        <button id="calibConfirmBtn" type="button" class="btn btn-warn">실행</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="artifactModal" class="login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="artifactModalTitle">
+    <div class="login-card artifact-modal-card">
+      <div class="artifact-modal-head">
+        <h2 id="artifactModalTitle">결과 미리보기</h2>
+        <button id="artifactCloseBtn" type="button" class="btn btn-sm">닫기</button>
+      </div>
+      <img id="artifactModalImg" class="artifact-modal-img" alt="시험 결과 이미지">
+      <div id="artifactModalErr" class="form-error hidden"></div>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="brand">
       <span class="brand-title">E0509 · D455F</span>
@@ -88,9 +110,35 @@
             <span id="inferLabel" class="mono muted">-- ms</span>
           </div>
         </div>
-        <div class="video-frame">
+        <div class="video-frame" id="videoFrame">
           <img id="videoImg" alt="D455F 작업대 영상">
+          <svg id="videoSelectSvg" class="video-select-svg" viewBox="0 0 1280 800" preserveAspectRatio="xMidYMid meet" aria-label="쓰레기 선택 오버레이"></svg>
           <div id="videoOverlayMsg" class="video-msg">영상 수신 대기 중...</div>
+        </div>
+        <div id="selectedTargetBar" class="selected-bar">
+          <div id="selectedEmptyHint" class="small muted">작업대 정지 자세에서 화면의 쓰레기 상자나 우측 목록을 눌러 던질 대상을 선택하세요.</div>
+          <div id="selectedContent" class="selected-content hidden">
+            <div class="selected-info">
+              <span id="selClassBadge" class="pill pill-live">--</span>
+              <span id="selCoordText" class="mono small">--</span>
+              <span id="selZoneBadge" class="pill pill-muted">--</span>
+              <span id="selWarnBadge" class="pill pill-warn hidden">인접 동일 클래스 주의</span>
+            </div>
+            <div class="selected-actions">
+              <label class="inline-ctrl">
+                <span>목적지</span>
+                <select id="selDestOverride">
+                  <option value="">자동(분류별 통)</option>
+                  <option value="pet">PET #0</option>
+                  <option value="can">CAN #1</option>
+                  <option value="other">OTHER #2</option>
+                </select>
+              </label>
+              <button id="selThrowBtn" type="button" class="btn btn-primary btn-sm sort-action-btn" disabled>선택 쓰레기 던지기</button>
+              <button id="selClearBtn" type="button" class="btn btn-xs btn-ghost">해제</button>
+            </div>
+          </div>
+          <div id="selMsg" class="small muted hidden"></div>
         </div>
         <div class="vision-bar">
           <label class="inline-ctrl">
@@ -98,12 +146,13 @@
             <select id="modelSelect"></select>
           </label>
           <label class="inline-ctrl grow">
-            <span>표시 conf <strong id="confVal" class="mono">0.15</strong></span>
-            <input id="confSlider" type="range" min="0.05" max="0.95" step="0.05" value="0.15">
+            <span>표시 conf <strong id="confVal" class="mono">0.50</strong></span>
+            <input id="confSlider" type="range" min="0.05" max="0.95" step="0.05" value="0.50">
           </label>
           <div class="preset-chips">
             <button type="button" class="chip" data-conf="0.10">0.10</button>
             <button type="button" class="chip" data-conf="0.25">0.25</button>
+            <button type="button" class="chip" data-conf="0.50">0.50</button>
             <button type="button" class="chip" data-conf="0.75">0.75</button>
           </div>
           <div class="toggle-chips">
@@ -151,6 +200,99 @@
     </section>
 
     <section class="col-side">
+      <div id="sortCard" class="card card-sort">
+        <div class="card-head">
+          <h2>쓰레기 분리배출 실행</h2>
+          <span id="sortStateBadge" class="pill pill-muted">대기</span>
+        </div>
+        <div class="sort-body">
+          <div class="bin-grid" id="binStatusGrid"></div>
+
+          <div class="sort-run-row">
+            <div class="step-chips" id="sortTargetChips">
+              <button type="button" class="chip active" data-sort-target="auto">전체 자동</button>
+              <button type="button" class="chip" data-sort-target="pet">PET</button>
+              <button type="button" class="chip" data-sort-target="can">CAN</button>
+              <button type="button" class="chip" data-sort-target="other">OTHER</button>
+            </div>
+          </div>
+          <div class="sort-btn-row">
+            <button id="sortAutoRunBtn" type="button" class="btn btn-primary sort-action-btn" disabled>자동 분리배출 실행 (1회)</button>
+            <button id="sortRepeatBtn" type="button" class="btn sort-action-btn" disabled>직전 설정 재실행</button>
+          </div>
+          <div id="sortRunningWarn" class="sort-warn hidden">실행 중 화면을 유지하세요. 탭 숨김·무장 해제 시 안전 정지됩니다.</div>
+
+          <div class="sort-progress">
+            <div id="sortStepper" class="sort-stepper">
+              <span data-ph="PREFLIGHT">준비</span>
+              <span data-ph="VERIFY">확인</span>
+              <span data-ph="VIEW2">View2</span>
+              <span data-ph="GRASP">파지</span>
+              <span data-ph="THROW">투척</span>
+              <span data-ph="RETURN_HOME">복귀</span>
+            </div>
+            <div class="sort-phase-line">
+              <span id="sortPhaseMsg" class="small">대기 중</span>
+              <span id="sortElapsed" class="mono small muted"></span>
+            </div>
+          </div>
+
+          <div id="sortResultSummary" class="sort-result hidden"></div>
+
+          <div class="artifact-strip" id="artifactStrip">
+            <button type="button" class="chip artifact-btn" data-artifact="view2">View2</button>
+            <button type="button" class="chip artifact-btn" data-artifact="verify_after">파지후</button>
+            <button type="button" class="chip artifact-btn" data-artifact="landing_contact">착지시트</button>
+            <button type="button" class="chip artifact-btn" data-artifact="landing_post">착지후</button>
+            <button type="button" class="chip artifact-btn" data-artifact="post_bin">통확인</button>
+            <button type="button" class="chip artifact-btn" data-artifact="post_table">작업대</button>
+            <button type="button" class="chip artifact-btn" data-artifact="scan_pet">PET스캔</button>
+            <button type="button" class="chip artifact-btn" data-artifact="scan_can">CAN스캔</button>
+            <button type="button" class="chip artifact-btn" data-artifact="scan_other">OTHER스캔</button>
+          </div>
+
+          <details class="sub-drawer">
+            <summary class="sub-drawer-summary">시험 파라미터 튜닝</summary>
+            <div class="tune-grid">
+              <label class="tune-field"><span>vel_scale 오버라이드</span><input id="tuneVelScale" type="number" step="0.01" min="0.22" max="0.88" placeholder="자동"></label>
+              <label class="tune-field"><span>trig_j5 (°)</span><input id="tuneTrigJ5" type="number" step="0.5" min="-120" max="10" placeholder="자동"></label>
+              <label class="tune-field"><span>파지 전류 (mA)</span><input id="tuneGraspMa" type="number" step="10" min="100" max="400" value="300"></label>
+              <label class="tune-field"><span>개방 전류 (mA)</span><input id="tuneOpenMa" type="number" step="10" min="150" max="660" value="300"></label>
+              <label class="tune-field"><span>grasp_z (mm)</span><input id="tuneGraspZ" type="number" step="1" min="145" max="260" placeholder="자동"></label>
+              <label class="tune-field"><span>명목 높이 (mm)</span><input id="tuneNominalH" type="number" step="1" min="25" max="180" placeholder="클래스 기본"></label>
+              <label class="tune-field"><span>매칭 반경 (mm)</span><input id="tuneMatchRadius" type="number" step="5" min="40" max="200" value="125"></label>
+              <label class="tune-field"><span>착지 카메라 회전</span>
+                <select id="tuneLandingRot">
+                  <option value="0" selected>0°</option>
+                  <option value="90">90°</option>
+                  <option value="180">180°</option>
+                  <option value="270">270°</option>
+                </select>
+              </label>
+              <label class="tune-check"><input id="tuneLandingEnabled" type="checkbox" checked><span>착지 카메라 녹화</span></label>
+              <label class="tune-check"><input id="tuneRequireVision" type="checkbox" checked><span>파지 후 영상 확인(vision_ok) 필수</span></label>
+              <div class="tune-sep">통 스캔 · 빈손 보정(Stage A) 파라미터</div>
+              <label class="tune-field"><span>프로필</span>
+                <select id="tuneProfile">
+                  <option value="long" selected>long (WHIP-LONG-Y)</option>
+                  <option value="c45">c45 (WHIP-C45-E5)</option>
+                  <option value="auto">auto</option>
+                </select>
+              </label>
+              <label class="tune-field"><span>k_drag</span><input id="tuneKDrag" type="number" step="0.01" min="0" max="1" placeholder="클래스 기본"></label>
+              <label class="tune-field"><span>v_eff</span><input id="tuneVEff" type="number" step="0.01" min="0.5" max="1.5" placeholder="클래스 기본"></label>
+              <label class="tune-field"><span>tau_lead_s</span><input id="tuneTauLead" type="number" step="0.005" min="0.05" max="0.80" placeholder="클래스 기본"></label>
+              <label class="tune-field"><span>tau_gripper_s</span><input id="tuneTauGrip" type="number" step="0.005" min="0.05" max="0.80" placeholder="클래스 기본"></label>
+            </div>
+          </details>
+
+          <details class="sub-drawer">
+            <summary class="sub-drawer-summary">실행 로그</summary>
+            <pre id="sortLogTail" class="sort-log"></pre>
+          </details>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <h2>인식 · SPEC-300 판정</h2>

@@ -34,11 +34,49 @@ done
 
 SOCK_PATH="$RUNTIME_DIR/robot_bridge.sock"
 TOKEN_FILE="$RUNTIME_DIR/bridge_token"
+PERSISTENT_DIR="$HOME/.config/final-project-dashboard"
+mkdir -p "$PERSISTENT_DIR"
+chmod 700 "$PERSISTENT_DIR"
+PERSISTENT_PIN_FILE="${DASHBOARD_PIN_FILE:-$PERSISTENT_DIR/pin.txt}"
 PIN_FILE="$RUNTIME_DIR/pin.txt"
 ALARM_LOG="$RUNTIME_DIR/alarms.jsonl"
 TUNNEL_URL_FILE="$RUNTIME_DIR/tunnel_url.txt"
 FASTDDS_XML="$RUNTIME_DIR/fastdds_legionpc.xml"
 YOLO_PY="/home/umm/.venvs/final-project-yolo/bin/python"
+
+# Keep team PIN fixed across reboots/restarts outside /tmp and mirror to runtime /tmp for CLI tools.
+if [[ -n "${DASHBOARD_PIN:-}" ]]; then
+  python3 - "$PERSISTENT_PIN_FILE" <<'PY'
+import os, pathlib, sys
+dst = pathlib.Path(sys.argv[1])
+pin = os.environ["DASHBOARD_PIN"].strip()
+dst.parent.mkdir(parents=True, exist_ok=True)
+tmp = dst.parent / f".{dst.name}.tmp.{os.getpid()}"
+fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fp:
+    fp.write(pin + "\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, dst)
+PY
+elif [[ ! -s "$PERSISTENT_PIN_FILE" ]] || ! grep -q '[^[:space:]]' "$PERSISTENT_PIN_FILE"; then
+  if [[ -s "$PIN_FILE" ]] && grep -q '[^[:space:]]' "$PIN_FILE"; then
+    install -m 600 "$PIN_FILE" "$PERSISTENT_PIN_FILE"
+  else
+    python3 - "$PERSISTENT_PIN_FILE" <<'PY'
+import os, pathlib, secrets, sys
+dst = pathlib.Path(sys.argv[1])
+dst.parent.mkdir(parents=True, exist_ok=True)
+tmp = dst.parent / f".{dst.name}.tmp.{os.getpid()}"
+fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fp:
+    fp.write(f"{secrets.randbelow(1_000_000):06d}\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, dst)
+PY
+  fi
+fi
+chmod 600 "$PERSISTENT_PIN_FILE"
+install -m 600 "$PERSISTENT_PIN_FILE" "$PIN_FILE"
 CF_BIN="$(command -v cloudflared || true)"
 if [[ -z "$CF_BIN" && -x "$HOME/.local/bin/cloudflared" ]]; then
   CF_BIN="$HOME/.local/bin/cloudflared"
@@ -121,14 +159,19 @@ TS_IP_HINT="$(ip -4 addr show tailscale0 2>/dev/null | awk '/inet /{split($2,a,"
 PEERS_HINT="${LAN_IP_HINT}${TS_IP_HINT:+,$TS_IP_HINT}"
 
 echo "[3/4] Starting robot_bridge ($CONTROL_MODE) & dashboard server (:$PORT)..."
+SORT_PYTHONPATH="$PROJECT_ROOT/src/sort_motion:$PROJECT_ROOT/src/sort_perception:$PROJECT_ROOT/src/sort_task"
 if [[ "$MOCK_MODE" == "1" ]]; then
-  setsid nohup python3 "$SCRIPT_DIR/robot_bridge.py" \
+  setsid nohup env PYTHONPATH="$SORT_PYTHONPATH${PYTHONPATH:+:$PYTHONPATH}" python3 "$SCRIPT_DIR/robot_bridge.py" \
     --unix-socket "$SOCK_PATH" \
     --token-file "$TOKEN_FILE" \
     --alarm-log "$ALARM_LOG" \
     --control-mode "$CONTROL_MODE" \
     --ros-domain-id "$ROS_DOMAIN_VAL" \
     --ros-peers-hint "$PEERS_HINT" \
+    --project-root "$PROJECT_ROOT" \
+    --runtime-dir "$RUNTIME_DIR" \
+    --dashboard-port "$PORT" \
+    --pin-file "$PERSISTENT_PIN_FILE" \
     $ROS_CMD_FLAG \
     --mock \
     </dev/null >"$RUNTIME_DIR/bridge.log" 2>&1 &
@@ -137,6 +180,10 @@ else
   setsid nohup bash -lc "
     source /opt/ros/jazzy/setup.bash
     source /home/umm/doosan_ws/install/setup.bash
+    if [[ -f '$PROJECT_ROOT/install/local_setup.bash' ]]; then
+      source '$PROJECT_ROOT/install/local_setup.bash'
+    fi
+    export PYTHONPATH='$SORT_PYTHONPATH'\${PYTHONPATH:+:\$PYTHONPATH}
     $ROS_ENV_EXPORTS
     exec /usr/bin/python3 '$SCRIPT_DIR/robot_bridge.py' \
       --unix-socket '$SOCK_PATH' \
@@ -145,6 +192,10 @@ else
       --control-mode '$CONTROL_MODE' \
       --ros-domain-id '$ROS_DOMAIN_VAL' \
       --ros-peers-hint '$PEERS_HINT' \
+      --project-root '$PROJECT_ROOT' \
+      --runtime-dir '$RUNTIME_DIR' \
+      --dashboard-port '$PORT' \
+      --pin-file '$PERSISTENT_PIN_FILE' \
       $ROS_CMD_FLAG
   " </dev/null >"$RUNTIME_DIR/bridge.log" 2>&1 &
   echo $! >"$RUNTIME_DIR/bridge.pid"
@@ -169,7 +220,7 @@ setsid nohup "$SERVER_PY" "$SCRIPT_DIR/server.py" \
   --project-root "$PROJECT_ROOT" \
   --bridge-unix-socket "$SOCK_PATH" \
   --bridge-token-file "$TOKEN_FILE" \
-  --pin-file "$PIN_FILE" \
+  --pin-file "$PERSISTENT_PIN_FILE" \
   $SERVER_EXTRA \
   </dev/null >"$RUNTIME_DIR/server.log" 2>&1 &
 echo $! >"$RUNTIME_DIR/server.pid"
@@ -226,5 +277,5 @@ echo "  Local     : http://localhost:$PORT"
 [[ -n "$TS_IP" ]] && echo "  Tailscale : http://$TS_IP:$PORT"
 [[ -n "$CF_URL" ]] && echo "  Cloudflare: $CF_URL"
 echo "  Mode      : $CONTROL_MODE"
-echo "  PIN file  : $PIN_FILE  (check locally: cat $PIN_FILE)"
+echo "  PIN file  : $PERSISTENT_PIN_FILE (mirror: $PIN_FILE)"
 echo "  Logs      : $RUNTIME_DIR/{bringup,bridge,server,cloudflared}.log"

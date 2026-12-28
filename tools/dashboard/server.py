@@ -15,6 +15,7 @@ import mimetypes
 import os
 import signal
 import socket
+import stat
 import sys
 import threading
 import time
@@ -36,6 +37,7 @@ from tools.dashboard.auth_lock import (  # noqa: E402
     PinGuard,
     is_https_request,
     is_local_direct,
+    is_loopback_ip,
     origin_allowed,
     resolve_client_ip,
     sanitize_name,
@@ -334,6 +336,15 @@ def make_handler(app: DashboardApp):
                 if jpg is None:
                     return self._send_json(404, {"ok": False, "code": "preview_not_found"})
                 return self._send_bytes(200, jpg, "image/jpeg", {"Cache-Control": "no-store"})
+            if path.startswith("/api/sort/select_preview/"):
+                sel_id = path.rsplit("/", 1)[-1]
+                jpg = app.vision.get_selection_preview(sel_id)
+                if jpg is None:
+                    return self._send_json(404, {"ok": False, "code": "preview_not_found"})
+                return self._send_bytes(200, jpg, "image/jpeg", {"Cache-Control": "no-store"})
+            if path.startswith("/api/sort/artifact/"):
+                key = path.rsplit("/", 1)[-1]
+                return self._serve_sort_artifact(key)
             if path == "/api/snapshot":
                 view = (qs.get("view") or ["overlay"])[0]
                 if view not in ("overlay", "raw", "depth"):
@@ -355,6 +366,51 @@ def make_handler(app: DashboardApp):
             if path == "/api/events":
                 return self._handle_sse(sid, nonce)
             return self._send_json(404, {"ok": False, "code": "not_found"})
+
+        def _serve_sort_artifact(self, key: str) -> None:
+            st_robot = app.bridge.cached_status()
+            bins = st_robot.get("sort_bins") or {}
+            arts = st_robot.get("sort_artifacts") or {}
+            tmp_map = {
+                "view2": Path("/tmp/can_view2.jpg"),
+                "verify_after": Path("/tmp/can_verify_after.jpg"),
+                "post_bin": Path("/tmp/post_throw_bin.jpg"),
+                "post_table": Path("/tmp/post_throw_table.jpg"),
+            }
+            fpath: Path | None = None
+            is_record_file = False
+            if key in tmp_map:
+                fpath = tmp_map[key]
+            elif key in ("scan_pet", "scan_can", "scan_other"):
+                bcls = key.split("_", 1)[1]
+                raw_p = arts.get(key) or (bins.get(bcls) or {}).get("scan_overlay_path")
+                if raw_p:
+                    fpath = Path(str(raw_p))
+            elif key in ("landing_contact", "landing_post", "landing_pre"):
+                raw_p = arts.get(key)
+                if raw_p:
+                    fpath = Path(str(raw_p))
+                    is_record_file = True
+            else:
+                return self._send_json(404, {"ok": False, "code": "artifact_not_found"})
+
+            if fpath is None:
+                return self._send_json(404, {"ok": False, "code": "artifact_missing"})
+            try:
+                lst = os.lstat(fpath)
+            except OSError:
+                return self._send_json(404, {"ok": False, "code": "artifact_missing"})
+            if not stat.S_ISREG(lst.st_mode):
+                return self._send_json(403, {"ok": False, "code": "artifact_rejected"})
+            real_p = fpath.resolve()
+            if is_record_file:
+                allowed_dir = (app.project_root / "records" / "bench" / "throw_bench").resolve()
+                if not str(real_p).startswith(str(allowed_dir) + os.sep):
+                    return self._send_json(403, {"ok": False, "code": "artifact_outside_records"})
+            elif lst.st_uid != os.getuid():
+                return self._send_json(403, {"ok": False, "code": "artifact_owner_mismatch"})
+            ctype = "image/png" if real_p.suffix.lower() == ".png" else "image/jpeg"
+            self._send_bytes(200, real_p.read_bytes(), ctype, {"Cache-Control": "no-store"})
 
         def _handle_mjpeg(self, view: str) -> None:
             if not app.mjpeg_sem.acquire(blocking=False):
@@ -474,14 +530,20 @@ def make_handler(app: DashboardApp):
                     snap = app.lock.acquire(sid, str(payload.get("name") or actor_name), client_ip, nonce)
                     return self._send_json(200, {"ok": True, "lock": snap})
                 if path == "/api/lock/heartbeat":
-                    snap = app.lock.heartbeat(sid, nonce, visible=bool(payload.get("visible", True)))
+                    visible = bool(payload.get("visible", True))
+                    snap = app.lock.heartbeat(sid, nonce, visible=visible)
+                    if not visible and app.bridge.cached_status().get("sort_job", {}).get("running"):
+                        app.bridge.send_heartbeat(int(snap["generation"]), bool(snap["armed"]))
                     return self._send_json(200, {"ok": True, "lock": snap})
                 if path == "/api/lock/release":
                     snap = app.lock.release(sid, nonce)
+                    if app.bridge.cached_status().get("sort_job", {}).get("running"):
+                        app.bridge.send_heartbeat(int(snap["generation"]), False)
                     return self._send_json(200, {"ok": True, "lock": snap})
                 if path == "/api/lock/takeover":
                     app.pin_guard.verify(payload.get("pin"), client_ip)
-                    busy = bool(app.bridge.cached_status().get("busy", False))
+                    fresh = app.bridge.poll_status()
+                    busy = bool(fresh.get("busy", False) or (fresh.get("sort_job") or {}).get("running", False))
                     snap = app.lock.takeover(sid, str(payload.get("name") or actor_name), client_ip, nonce, robot_busy=busy)
                     return self._send_json(200, {"ok": True, "lock": snap})
                 if path == "/api/robot/arm":
@@ -490,6 +552,58 @@ def make_handler(app: DashboardApp):
                     snap = app.lock.set_arm(sid, nonce, armed, external_stop_latched=ext_latched)
                     app.bridge.send_heartbeat(int(snap["generation"]), bool(snap["armed"]))
                     return self._send_json(200, {"ok": True, "lock": snap})
+                if path == "/api/internal/verify_sort_job":
+                    peer_ip = self._peer_ip()
+                    has_proxy = bool(
+                        self.headers.get("CF-Connecting-IP")
+                        or self.headers.get("CF-Ray")
+                        or self.headers.get("X-Forwarded-For")
+                    )
+                    if not is_loopback_ip(peer_ip) or has_proxy:
+                        raise AuthError(403, "loopback_only", "내부 작업 검증은 로컬 루프백에서만 가능합니다.")
+                    b_status, b_body = app.bridge.post(
+                        "/sort/verify_job",
+                        {"job_id": str(payload.get("job_id", "")), "job_token": str(payload.get("job_token", ""))},
+                        timeout=3.0,
+                    )
+                    return self._send_json(b_status, b_body)
+                if path == "/api/sort/select":
+                    fresh_robot = app.bridge.poll_status()
+                    try:
+                        sel = app.vision.select_detection_at_pixel(
+                            u=payload.get("u"),
+                            v=payload.get("v"),
+                            det_idx=payload.get("det_idx"),
+                            robot_snapshot=fresh_robot,
+                        )
+                    except ValueError as exc:
+                        raise AuthError(400, "select_rejected", str(exc)) from exc
+                    return self._send_json(200, {"ok": True, "selection": sel})
+                if path == "/api/sort/start":
+                    meta = app.lock.validate_command(
+                        sid,
+                        nonce,
+                        expected_generation=payload.get("generation"),
+                        require_armed=True,
+                    )
+                    cmd_id = str(payload.get("cmd_id") or uuid.uuid4().hex[:12])
+                    fwd = {
+                        **payload,
+                        "cmd_id": cmd_id,
+                        "generation": meta["generation"],
+                        "armed": True,
+                        "deadline_mono": time.monotonic() + 5.0,
+                    }
+                    app.bridge.send_heartbeat(meta["generation"], True)
+                    b_status, b_body = app.bridge.post("/sort/start", fwd, timeout=5.0)
+                    level = "info" if b_status < 400 else "warn"
+                    app.audit.add(
+                        level,
+                        actor_name,
+                        "sort_start",
+                        json.dumps({k: v for k, v in payload.items() if k != "tab_nonce"}, ensure_ascii=False)[:180],
+                    )
+                    return self._send_json(b_status, b_body)
                 if path == "/api/robot/reset_stop":
                     snap_now = app.lock.snapshot(sid, nonce)
                     if not snap_now["is_holder"]:

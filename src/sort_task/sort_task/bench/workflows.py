@@ -1,9 +1,13 @@
 """End-to-end bench workflows composing sort_motion, sort_perception, and sort_task."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import tempfile
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -35,14 +39,20 @@ from sort_perception.adapters.dashboard_source import LocalDashboardClient
 from sort_perception.core.apriltag import detect_apriltag_36h11, detect_aruco_diag
 from sort_perception.core.calibration import load_verified_calibration
 from sort_perception.core.can_locator import (
+    AmbiguousTargetError,
+    CLASS_NOMINAL_HEIGHT_MM,
+    CLASS_TAG_IDS,
     DEFAULT_Z_TABLE_MM,
     NOMINAL_CAN_HEIGHT_MM,
+    NoTargetFoundError,
     clamp_grasp_z_flange_mm,
     draw_bin_overlay,
     draw_can_view2_overlay,
     estimate_can_stereo_z_top_mm,
     pick_matching_can,
     select_isolated_can,
+    select_isolated_target,
+    select_target_near_xy,
 )
 from sort_perception.core.geometry import fuse_poses, marker_to_mouth_T, pixel_ray_base, project_pixel_to_z
 from sort_task.bench.landing_cam import LandingCamRecorder
@@ -53,13 +63,79 @@ from sort_task.core.guards import (
     evaluate_preflight_robot_ready,
     evaluate_preflight_robot_state,
     select_valid_scan_tag_id,
+    validate_stage_a_doc,
     validate_stage_a_outcome,
 )
 from sort_task.core.records import write_joint_csv
 
 
-def preflight_check(bot: DoosanBenchClient, dash: LocalDashboardClient) -> dict[str, Any]:
-    dash_info = evaluate_preflight_dashboard(dash.get_state())
+def _emit_event(phase: str, message: str, **extra: Any) -> None:
+    payload = {"ts": datetime.now(timezone.utc).isoformat(), "phase": phase, "message": message, **extra}
+    print(f"SORT_EVENT {json.dumps(payload, ensure_ascii=False)}", flush=True)
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            fp.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _load_validated_stage_a(path: Path, expected_tag_id: int | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    ok, reason = validate_stage_a_doc(doc, expected_tag_id=expected_tag_id)
+    if not ok:
+        raise RuntimeError(f"stage-a 검증 실패 ({path}): {reason}")
+    return doc, doc["refined_plan"]
+
+
+def _apply_plan_overrides(plan: dict[str, Any], args) -> dict[str, Any]:
+    out = dict(plan)
+    vs_limit = LONG_MAX_VEL_SCALE if str(out.get("profile") or "c45") == "long" else MAX_VEL_SCALE
+    if float(out["vel_scale"]) > vs_limit:
+        raise RuntimeError(f"vel_scale 안전 상한 초과: {out['vel_scale']}")
+    if args.trig_j5_override is not None:
+        trig = float(args.trig_j5_override)
+        if not (-120.0 <= trig <= 10.0):
+            raise RuntimeError(f"trig_j5_override 범위 오류: {trig} (-120..10 deg)")
+        out["trig_j5_deg"] = trig
+    if args.vel_scale_override is not None:
+        is_long = str(out.get("profile") or "c45") == "long"
+        vs_min = LONG_MIN_VEL_SCALE if is_long else MIN_VEL_SCALE
+        vs_max = LONG_MAX_VEL_SCALE if is_long else MAX_VEL_SCALE
+        vs_ov = float(args.vel_scale_override)
+        if not (vs_min <= vs_ov <= vs_max):
+            raise RuntimeError(f"vel_scale_override 범위 오류: {vs_ov} not in [{vs_min}, {vs_max}]")
+        vel_dps, acc_dps2 = long_vel_acc_for_scale(vs_ov) if is_long else whip_vel_acc_for_scale(vs_ov)
+        out["vel_scale"] = round(vs_ov, 4)
+        out["vel_dps"] = vel_dps
+        out["acc_dps2"] = acc_dps2
+    return out
+
+
+def preflight_check(
+    bot: DoosanBenchClient,
+    dash: LocalDashboardClient,
+    dashboard_job_id: str | None = None,
+) -> dict[str, Any]:
+    allow_id = None
+    if dashboard_job_id:
+        job_token = os.environ.get("SORT_DASHBOARD_JOB_TOKEN", "").strip()
+        if not job_token:
+            raise RuntimeError("대시보드 작업 토큰(SORT_DASHBOARD_JOB_TOKEN)이 없습니다.")
+        if not dash.verify_sort_job(str(dashboard_job_id), job_token):
+            raise RuntimeError("대시보드 일회성 작업 권한 검증에 실패했습니다.")
+        allow_id = str(dashboard_job_id)
+    dash_info = evaluate_preflight_dashboard(dash.get_state(), allow_armed_job_id=allow_id)
     st = bot.get_status()
     evaluate_preflight_robot_state(st)
     if st["robot_mode"] != 1:
@@ -83,7 +159,9 @@ def run_scan_bin(args) -> int:
         bot = DoosanBenchClient(node, args.ns)
         rec = JointStateRecorder(node, args.ns)
         with LocalDashboardClient(port=args.dashboard_port, pin_file=args.pin_file) as dash:
-            pre = preflight_check(bot, dash)
+            job_id = getattr(args, "dashboard_job_id", None)
+            pre = preflight_check(bot, dash, dashboard_job_id=job_id)
+            _emit_event("PREFLIGHT", "통 스캔 사전 점검 완료", target_tag_id=args.target_tag_id)
             print("PREFLIGHT OK:", json.dumps(pre["robot_status"]))
 
             q_now0 = bot.get_current_posj()
@@ -94,6 +172,7 @@ def run_scan_bin(args) -> int:
             saved_fallback_img = None
 
             for pose_name, q_scan in SCAN_Y_POSES:
+                _emit_event("SCAN", f"통 스캔 중: {pose_name}", pose=pose_name)
                 print(f"Scanning at {pose_name}: {q_scan}")
                 move_joint_settled(bot, rec, node, rclpy, q_scan, vel=20.0, acc=40.0)
                 time.sleep(0.35)
@@ -168,7 +247,8 @@ def run_scan_bin(args) -> int:
                 if saved_fallback_img is not None:
                     cv2.imwrite(str(args.overlay_out), saved_fallback_img[1])
                 out = {"ts": datetime.now(timezone.utc).isoformat(), "found": False, "diag": diag_notes}
-                args.out_json.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                _atomic_write_text(args.out_json, json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+                _emit_event("FAILED", "AprilTag 통 마커를 찾지 못했습니다.", found=False)
                 print("NO_APRILTAG_FOUND:", json.dumps(out, ensure_ascii=False, indent=2))
                 return 2
 
@@ -187,7 +267,14 @@ def run_scan_bin(args) -> int:
                 "diag": diag_notes,
                 "overlay_path": str(args.overlay_out),
             }
-            args.out_json.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            _atomic_write_text(args.out_json, json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+            _emit_event(
+                "DONE",
+                f"통 스캔 완료: TAG#{chosen_scan['tag_id']} R={plan.get('R_bin_m')}m",
+                tag_id=chosen_scan["tag_id"],
+                feasible=bool(plan.get("feasible")),
+                overlay_path=str(args.overlay_out),
+            )
             print(json.dumps(out, ensure_ascii=False, indent=2))
             return 0 if plan.get("feasible") else 3
     finally:
@@ -198,7 +285,9 @@ def run_scan_bin(args) -> int:
 def run_stage_a(args) -> int:
     import rclpy
 
-    scan_doc = json.loads(args.scan_json.read_text(encoding="utf-8"))
+    scan_raw = args.scan_json.read_text(encoding="utf-8")
+    scan_sha256 = hashlib.sha256(scan_raw.encode("utf-8")).hexdigest()
+    scan_doc = json.loads(scan_raw)
     if not scan_doc.get("found"):
         raise RuntimeError("scan-bin 결과에 마커 검출 성공 기록이 없습니다.")
     scan = scan_doc["scan"]
@@ -210,6 +299,7 @@ def run_stage_a(args) -> int:
 
     plan = plan_whip_throw(g_xyz, k_drag=args.k_drag, tau_lead_s=args.tau_lead_s, profile=args.profile, v_eff=args.v_eff)
     if not plan.get("feasible"):
+        _emit_event("FAILED", "Stage A 초기 계획 불가", reason=plan.get("reason"))
         print(json.dumps({"ok": False, "plan": plan}, ensure_ascii=False, indent=2))
         return 3
 
@@ -219,17 +309,20 @@ def run_stage_a(args) -> int:
         bot = DoosanBenchClient(node, args.ns)
         rec = JointStateRecorder(node, args.ns)
         with LocalDashboardClient(port=args.dashboard_port, pin_file=args.pin_file) as dash:
-            preflight_check(bot, dash)
+            preflight_check(bot, dash, dashboard_job_id=getattr(args, "dashboard_job_id", None))
+            _emit_event("PREFLIGHT", f"Stage A 빈손 보정 시작: TAG#{scan['tag_id']}", tag_id=scan["tag_id"])
             wps = plan["waypoints"]
             move_joint_settled(bot, rec, node, rclpy, wps["p_mid_trans"], vel=20.0, acc=40.0)
             move_joint_settled(bot, rec, node, rclpy, wps["p_pre_start"], vel=20.0, acc=40.0)
             move_joint_settled(bot, rec, node, rclpy, wps["p_start"], vel=20.0, acc=40.0)
 
+            _emit_event("STAGE_A_SWING", "빈손 보정 스윙 실행 중", profile=plan.get("profile"))
             res = run_whip_swing_drl(bot, rec, node, rclpy, plan, pre_close_pulse=380, label="stageA_empty")
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             csv_path = args.out_dir / f"marker_stageA_empty_{stamp}.csv"
             write_joint_csv(csv_path, res["times_rel"], res["posj"])
 
+            _emit_event("RETURN_HOME", "HOME 자세 복귀 중")
             if plan.get("profile") == "long":
                 move_joint_settled(bot, rec, node, rclpy, wps["p_return_mid"], vel=20.0, acc=40.0)
             else:
@@ -255,6 +348,8 @@ def run_stage_a(args) -> int:
             )
             out = {
                 "ts": datetime.now(timezone.utc).isoformat(),
+                "scan_ts": scan_doc.get("ts"),
+                "scan_sha256": scan_sha256,
                 "ok": bool(refined.get("feasible")),
                 "scan_pose_name": scan["pose_name"],
                 "scan_pose_posj_deg": scan["pose_posj_deg"],
@@ -267,7 +362,15 @@ def run_stage_a(args) -> int:
                 "stage_a_csv": str(csv_path),
                 "refined_plan": refined,
             }
-            args.out_json.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            _atomic_write_text(args.out_json, json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+            _emit_event(
+                "DONE" if refined.get("feasible") else "FAILED",
+                f"Stage A 완료: vel_scale={refined.get('vel_scale')} trig_j5={refined.get('trig_j5_deg')}",
+                tag_id=scan["tag_id"],
+                feasible=bool(refined.get("feasible")),
+                vel_scale=refined.get("vel_scale"),
+                trig_j5_deg=refined.get("trig_j5_deg"),
+            )
             print(json.dumps(out, ensure_ascii=False, indent=2))
             return 0 if refined.get("feasible") else 3
     finally:
@@ -279,43 +382,46 @@ def run_pick_and_throw(args) -> int:
     import rclpy
 
     cal = load_verified_calibration(args.cal_dir)
-    sa_doc = json.loads(args.stage_a_json.read_text(encoding="utf-8"))
-    if not sa_doc.get("ok"):
-        raise RuntimeError("stage-a 통과 기록이 없습니다.")
-    plan = sa_doc["refined_plan"]
-    if not plan.get("feasible"):
-        raise RuntimeError(f"refined_plan 불가: {plan}")
-    vs_limit = LONG_MAX_VEL_SCALE if str(plan.get("profile") or "c45") == "long" else MAX_VEL_SCALE
-    if float(plan["vel_scale"]) > vs_limit:
-        raise RuntimeError(f"vel_scale 안전 상한 초과: {plan['vel_scale']}")
-    if args.trig_j5_override is not None:
-        plan = dict(plan)
-        plan["trig_j5_deg"] = float(args.trig_j5_override)
+    target_cls_arg = str(getattr(args, "target_cls", "can"))
+    target_xy_raw = getattr(args, "target_xy_mm", None)
+    target_xy_mm = (float(target_xy_raw[0]), float(target_xy_raw[1])) if target_xy_raw is not None else None
+    if target_xy_mm is not None and target_cls_arg == "auto":
+        raise RuntimeError("--target-xy-mm 사용 시 --target-cls는 auto가 아닌 단일 클래스여야 합니다.")
+
     grasp_ma = int(args.grasp_current_ma)
     if not (100 <= grasp_ma <= 400):
         raise RuntimeError(f"grasp_current_ma 범위 오류: {grasp_ma} (100..400 mA)")
     open_ma = int(args.open_current_ma)
     if not (150 <= open_ma <= 660):
         raise RuntimeError(f"open_current_ma 범위 오류: {open_ma} (150..660 mA)")
-    target_cls = str(getattr(args, "target_cls", "can"))
     nominal_h_mm = float(getattr(args, "nominal_height_mm", NOMINAL_CAN_HEIGHT_MM))
     grasp_z_ov = getattr(args, "grasp_z_override", None)
     if grasp_z_ov is not None and not (145.0 <= float(grasp_z_ov) <= 260.0):
         raise RuntimeError(f"grasp_z_override 범위 오류: {grasp_z_ov} (145..260 mm)")
-    if args.vel_scale_override is not None:
-        plan = dict(plan)
-        is_long = str(plan.get("profile") or "c45") == "long"
-        vs_min = LONG_MIN_VEL_SCALE if is_long else MIN_VEL_SCALE
-        vs_max = LONG_MAX_VEL_SCALE if is_long else MAX_VEL_SCALE
-        vs_ov = float(args.vel_scale_override)
-        if not (vs_min <= vs_ov <= vs_max):
-            raise RuntimeError(f"vel_scale_override 범위 오류: {vs_ov} not in [{vs_min}, {vs_max}]")
-        vel_dps, acc_dps2 = (
-            long_vel_acc_for_scale(vs_ov) if is_long else whip_vel_acc_for_scale(vs_ov)
-        )
-        plan["vel_scale"] = round(vs_ov, 4)
-        plan["vel_dps"] = vel_dps
-        plan["acc_dps2"] = acc_dps2
+    require_vision = bool(getattr(args, "require_vision_verify", False))
+    no_landing_cam = bool(getattr(args, "no_landing_cam", False))
+    match_radius_mm = float(getattr(args, "target_match_radius_mm", 125.0))
+
+    ready_docs: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    sa_doc: dict[str, Any] | None = None
+    plan: dict[str, Any] | None = None
+    if target_cls_arg == "auto":
+        for cls_name, attr in (("pet", "stage_a_pet"), ("can", "stage_a_can"), ("other", "stage_a_other")):
+            p = getattr(args, attr, None)
+            if p is None or not Path(p).is_file():
+                continue
+            try:
+                doc_c, plan_c = _load_validated_stage_a(Path(p), expected_tag_id=CLASS_TAG_IDS[cls_name])
+                ready_docs[cls_name] = (doc_c, plan_c)
+            except Exception as exc:
+                print(f"SKIP CACHE {cls_name}: {exc}", flush=True)
+        if not ready_docs:
+            raise RuntimeError("auto 모드에 사용 가능한 보정 완료(stage-a) 통 캐시가 없습니다.")
+    else:
+        single_override = getattr(args, f"stage_a_{target_cls_arg}", None)
+        sa_path = Path(single_override) if single_override is not None else Path(args.stage_a_json)
+        sa_doc, base_plan = _load_validated_stage_a(sa_path, expected_tag_id=None)
+        plan = _apply_plan_overrides(base_plan, args)
 
     rclpy.init()
     node = rclpy.create_node("marker_pick_and_throw")
@@ -323,8 +429,10 @@ def run_pick_and_throw(args) -> int:
         bot = DoosanBenchClient(node, args.ns)
         rec = JointStateRecorder(node, args.ns)
         with LocalDashboardClient(port=args.dashboard_port, pin_file=args.pin_file) as dash:
-            preflight_check(bot, dash)
+            preflight_check(bot, dash, dashboard_job_id=getattr(args, "dashboard_job_id", None))
+            _emit_event("PREFLIGHT", "사전 점검 완료", target_cls=target_cls_arg, target_xy_mm=list(target_xy_mm) if target_xy_mm else None)
 
+            _emit_event("HOME", "HOME 자세 이동")
             move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
             time.sleep(0.35)
             q_home = bot.get_current_posj()
@@ -332,6 +440,7 @@ def run_pick_and_throw(args) -> int:
             check_posx_vs_fk(px_home, q_home)
             home_ori = list(px_home[3:6])
 
+            _emit_event("VERIFY", "VERIFY 자세 이동 및 대상 탐색")
             verify_px = [VERIFY_FLANGE_XYZ_MM[0], VERIFY_FLANGE_XYZ_MM[1], VERIFY_FLANGE_XYZ_MM[2], *home_ori]
             if not move_line(bot, verify_px, vel=(60.0, 20.0), acc=(120.0, 40.0)):
                 raise RuntimeError("VERIFY_POSE 이동 실패")
@@ -342,18 +451,66 @@ def run_pick_and_throw(args) -> int:
             st_ver = dash.wait_fresh_state(min_advances=3, timeout_s=8.0)
             _, img_ver_before = dash.grab_raw_snapshot()
             cv2.imwrite("/tmp/can_verify_before.jpg", img_ver_before)
-            target = select_isolated_can(
-                st_ver["vision"]["detections"],
-                cal["K"],
-                cal["dist"],
-                T_bc_ver,
-                z_est_mm=DEFAULT_Z_TABLE_MM + nominal_h_mm,
-                target_cls=target_cls,
-            )
+
+            try:
+                if target_xy_mm is not None:
+                    target = select_target_near_xy(
+                        st_ver["vision"]["detections"],
+                        target_xy_mm,
+                        cal["K"],
+                        cal["dist"],
+                        T_bc_ver,
+                        z_est_mm=DEFAULT_Z_TABLE_MM + nominal_h_mm,
+                        target_cls=target_cls_arg,
+                        max_dist_mm=match_radius_mm,
+                    )
+                    target_cls = target_cls_arg
+                elif target_cls_arg == "auto":
+                    target = select_isolated_target(
+                        st_ver["vision"]["detections"],
+                        cal["K"],
+                        cal["dist"],
+                        T_bc_ver,
+                        allowed_classes=tuple(ready_docs.keys()),
+                        nominal_heights_mm=CLASS_NOMINAL_HEIGHT_MM,
+                    )
+                    target_cls = str(target["cls_name"])
+                    sa_doc, base_plan = ready_docs[target_cls]
+                    plan = _apply_plan_overrides(base_plan, args)
+                    nominal_h_mm = float(CLASS_NOMINAL_HEIGHT_MM.get(target_cls, nominal_h_mm))
+                else:
+                    target = select_isolated_can(
+                        st_ver["vision"]["detections"],
+                        cal["K"],
+                        cal["dist"],
+                        T_bc_ver,
+                        z_est_mm=DEFAULT_Z_TABLE_MM + nominal_h_mm,
+                        target_cls=target_cls_arg,
+                    )
+                    target_cls = target_cls_arg
+            except NoTargetFoundError as exc:
+                _emit_event("NO_TARGET", str(exc))
+                move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
+                return 6
+            except AmbiguousTargetError as exc:
+                _emit_event("AMBIGUOUS_TARGET", str(exc))
+                move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
+                return 7
+
+            assert sa_doc is not None and plan is not None
             print("SELECTED CAN:", json.dumps(target, ensure_ascii=False))
             ver_uv = (target["cx"], target["cy"])
+            _emit_event(
+                "VERIFY",
+                f"대상 선정: {target_cls} ({target['X_est_mm']:.1f}, {target['Y_est_mm']:.1f}) mm → TAG#{sa_doc['tag_id']}",
+                target_cls=target_cls,
+                tag_id=sa_doc["tag_id"],
+                X_est_mm=target["X_est_mm"],
+                Y_est_mm=target["Y_est_mm"],
+            )
             print(f"VERIFY_POSE before: ({round(ver_uv[0],1)}, {round(ver_uv[1],1)})")
 
+            _emit_event("VIEW2", "View 2 정밀 재검출 중", target_cls=target_cls)
             tx1, ty1 = target["X_est_mm"], target["Y_est_mm"]
             v2_flange_x = float(np.clip(tx1 - 21.5, 220.0, 580.0))
             v2_flange_y = float(np.clip(ty1 - 43.3, -260.0, 280.0))
@@ -366,16 +523,23 @@ def run_pick_and_throw(args) -> int:
             T_bc_v2 = posx_to_T(px_v2) @ cal["T_ee_cam"]
             st_v2 = dash.wait_fresh_state(min_advances=3, timeout_s=8.0)
             _, img_v2 = dash.grab_raw_snapshot()
-            m_v2 = pick_matching_can(
-                st_v2["vision"]["detections"],
-                (tx1, ty1),
-                (DEFAULT_Z_TABLE_MM + nominal_h_mm) / 1000.0,
-                cal["K"], cal["dist"], T_bc_v2,
-                target_cls=target_cls,
-            )
+            try:
+                m_v2 = pick_matching_can(
+                    st_v2["vision"]["detections"],
+                    (tx1, ty1),
+                    (DEFAULT_Z_TABLE_MM + nominal_h_mm) / 1000.0,
+                    cal["K"], cal["dist"], T_bc_v2,
+                    target_cls=target_cls,
+                    require_unique=(target_xy_mm is not None),
+                )
+            except AmbiguousTargetError as exc:
+                _emit_event("AMBIGUOUS_TARGET", str(exc))
+                move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
+                return 7
             if m_v2 is None:
                 raise RuntimeError(f"View 2 중앙 시점에서 대상 {target_cls} 재검출 실패")
 
+            _emit_event("STEREO", "스테레오 높이 계산 중", target_cls=target_cls)
             baseline_ver = float(np.linalg.norm(T_bc_v2[:2, 3] - T_bc_ver[:2, 3]) * 1000.0)
             stereo_pair = ("VERIFY", T_bc_ver, target["cx"], target["cy"])
             if baseline_ver < 75.0:
@@ -387,13 +551,19 @@ def run_pick_and_throw(args) -> int:
                     px_v3 = bot.get_current_posx()
                     T_bc_v3 = posx_to_T(px_v3) @ cal["T_ee_cam"]
                     st_v3 = dash.wait_fresh_state(min_advances=3, timeout_s=8.0)
-                    m_v3 = pick_matching_can(
-                        st_v3["vision"]["detections"],
-                        (m_v2["X_mm"], m_v2["Y_mm"]),
-                        (DEFAULT_Z_TABLE_MM + nominal_h_mm) / 1000.0,
-                        cal["K"], cal["dist"], T_bc_v3,
-                        target_cls=target_cls,
-                    )
+                    try:
+                        m_v3 = pick_matching_can(
+                            st_v3["vision"]["detections"],
+                            (m_v2["X_mm"], m_v2["Y_mm"]),
+                            (DEFAULT_Z_TABLE_MM + nominal_h_mm) / 1000.0,
+                            cal["K"], cal["dist"], T_bc_v3,
+                            target_cls=target_cls,
+                            require_unique=(target_xy_mm is not None),
+                        )
+                    except AmbiguousTargetError as exc:
+                        _emit_event("AMBIGUOUS_TARGET", str(exc))
+                        move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
+                        return 7
                     if m_v3 is not None:
                         stereo_pair = ("VIEW3_LAT", T_bc_v3, m_v3["cx"], m_v3["cy"])
 
@@ -415,7 +585,7 @@ def run_pick_and_throw(args) -> int:
             p_l = project_pixel_to_z(x1, m_v2["cy"], z_top_mm / 1000.0, cal["K"], cal["dist"], T_bc_v2)
             p_r = project_pixel_to_z(x2, m_v2["cy"], z_top_mm / 1000.0, cal["K"], cal["dist"], T_bc_v2)
             d_can_mm = float(np.linalg.norm(p_r - p_l) * 1000.0)
-            max_d_mm = 130.0 if target_cls == "pet" else 90.0
+            max_d_mm = 90.0 if target_cls == "can" else 130.0
             if not (35.0 <= d_can_mm <= max_d_mm):
                 raise RuntimeError(f"View 2 {target_cls} 직경 이상: {d_can_mm:.1f} mm (35..{max_d_mm:.0f} mm)")
 
@@ -439,10 +609,12 @@ def run_pick_and_throw(args) -> int:
             }
             print("CAN LOCATED:", json.dumps(can_loc, ensure_ascii=False))
 
+            _emit_event("PREOPEN", "그리퍼 사전 개방 중")
             preopen = run_gripper_drl(bot, OPEN_PULSE, 450, wait_s=1.4, context="preopen")
             if preopen["pos_pulse"] > 25:
                 raise RuntimeError(f"완전 개방 실패: pos_pulse={preopen['pos_pulse']}")
 
+            _emit_event("GRASP", f"접근 및 파지 중 ({target_cls}, Z={z_flange_grasp:.1f}mm)")
             approach_px = [X_can_mm, Y_can_mm, min(485.0, z_top_mm + 240.0), *home_ori]
             grasp_px = [X_can_mm, Y_can_mm, z_flange_grasp, *home_ori]
             if not move_line(bot, approach_px, vel=(60.0, 20.0), acc=(120.0, 40.0)):
@@ -455,6 +627,7 @@ def run_pick_and_throw(args) -> int:
             cur_ok = abs(grasp["cur_ma"]) >= 80
             print(f"GRASP: pulse={grasp['pos_pulse']} (ok={pulse_ok}), cur={grasp['cur_ma']}mA (ok={cur_ok})")
 
+            _emit_event("GRASP_VERIFY", "리프트 유지 및 영상 파지 검증 중")
             lift_px = [X_can_mm, Y_can_mm, 485.0, *home_ori]
             if not move_line(bot, lift_px, vel=(40.0, 15.0), acc=(80.0, 30.0)):
                 raise RuntimeError("lift 이동 실패")
@@ -468,11 +641,17 @@ def run_pick_and_throw(args) -> int:
             cv2.imwrite("/tmp/can_verify_after.jpg", img_ver_after)
 
             gv, passed = evaluate_grasp_verify(
-                grasp, lift_read, st_ver_after["vision"]["detections"], ver_uv, target_cls=target_cls
+                grasp,
+                lift_read,
+                st_ver_after["vision"]["detections"],
+                ver_uv,
+                target_cls=target_cls,
+                require_vision=require_vision,
             )
             print("GRASP_VERIFY:", json.dumps(gv, ensure_ascii=False))
 
             if not passed:
+                _emit_event("ABORTED", "파지 검증 실패로 안전 중단", target_cls=target_cls, grasp_verify=gv)
                 print("GRASP_VERIFY FAILED — safely aborting throw.")
                 if 150 <= lift_read["pos_pulse"] <= 620:
                     move_line(bot, lift_px, vel=(50.0, 20.0), acc=(100.0, 40.0))
@@ -490,16 +669,21 @@ def run_pick_and_throw(args) -> int:
                 move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
                 return 4
 
+            _emit_event("THROW", f"투척 실행 중 ({target_cls} → TAG#{sa_doc['tag_id']})", target_cls=target_cls, tag_id=sa_doc["tag_id"])
             wps = plan["waypoints"]
             move_joint_settled(bot, rec, node, rclpy, wps["p_mid_trans"], vel=20.0, acc=40.0)
             move_joint_settled(bot, rec, node, rclpy, wps["p_pre_start"], vel=20.0, acc=40.0)
             move_joint_settled(bot, rec, node, rclpy, wps["p_start"], vel=20.0, acc=40.0)
 
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            rec_cam = LandingCamRecorder(args.landing_cam, rotate_deg=args.landing_cam_rotate)
-            cam_started = rec_cam.start()
-            if cam_started:
-                time.sleep(0.35)
+            if no_landing_cam:
+                rec_cam = None
+                cam_started = False
+            else:
+                rec_cam = LandingCamRecorder(args.landing_cam, rotate_deg=args.landing_cam_rotate)
+                cam_started = rec_cam.start()
+                if cam_started:
+                    time.sleep(0.35)
             try:
                 throw_res = run_whip_swing_drl(
                     bot, rec, node, rclpy, plan, pre_close_pulse=None, label="stageB_live_can",
@@ -507,12 +691,16 @@ def run_pick_and_throw(args) -> int:
                     open_current_ma=open_ma,
                 )
             finally:
-                landing_cam_info = rec_cam.stop_and_save(args.out_dir, stamp, post_tail_s=0.8)
+                if rec_cam is not None:
+                    landing_cam_info = rec_cam.stop_and_save(args.out_dir, stamp, post_tail_s=0.8)
+                else:
+                    landing_cam_info = {"active": False, "reason": "disabled_by_flag"}
             args.out_dir.mkdir(parents=True, exist_ok=True)
             csv_path = args.out_dir / f"marker_{target_cls}_throw_{stamp}.csv"
             json_path = args.out_dir / f"marker_{target_cls}_throw_{stamp}.json"
             write_joint_csv(csv_path, throw_res["times_rel"], throw_res["posj"])
 
+            _emit_event("POST_VERIFY", "투척 후 통·작업대 영상 확인 중")
             scan_pose = sa_doc["scan_pose_posj_deg"]
             if plan.get("profile") == "long":
                 move_joint_settled(bot, rec, node, rclpy, wps["p_return_mid"], vel=20.0, acc=40.0)
@@ -524,6 +712,7 @@ def run_pick_and_throw(args) -> int:
             _, img_bin = dash.grab_raw_snapshot()
             cv2.imwrite("/tmp/post_throw_bin.jpg", img_bin)
 
+            _emit_event("RETURN_HOME", "HOME 자세 복귀 중")
             move_joint_settled(bot, rec, node, rclpy, TRANS_HOME_TO_Y, vel=20.0, acc=40.0)
             move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
             time.sleep(0.45)
@@ -549,9 +738,23 @@ def run_pick_and_throw(args) -> int:
                 "json_path": str(json_path),
                 "post_bin_frame_id": st_pb["vision"]["frame_id"],
             }
-            json_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            _atomic_write_text(json_path, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+            ok_throw = bool(throw_res["marker"] == 250 and throw_res["fired"] == 1 and throw_res["final_pos_pulse"] <= 25)
+            _emit_event(
+                "DONE" if ok_throw else "FAILED",
+                f"투척 완료: {target_cls} → TAG#{sa_doc['tag_id']} v={throw_res['v_flange_peak_mps']}m/s fired={throw_res['fired']}",
+                ok=ok_throw,
+                target_cls=target_cls,
+                tag_id=sa_doc["tag_id"],
+                v_flange_peak_mps=throw_res["v_flange_peak_mps"],
+                fired=throw_res["fired"],
+                final_pos_pulse=throw_res["final_pos_pulse"],
+                grasp_verify=gv,
+                landing_cam=landing_cam_info,
+                json_path=str(json_path),
+            )
             print(json.dumps(record, ensure_ascii=False, indent=2))
-            return 0 if (throw_res["marker"] == 250 and throw_res["fired"] == 1 and throw_res["final_pos_pulse"] <= 25) else 5
+            return 0 if ok_throw else 5
     finally:
         node.destroy_node()
         rclpy.shutdown()

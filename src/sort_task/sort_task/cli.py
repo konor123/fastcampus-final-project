@@ -25,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--dashboard-port", type=int, default=8090)
     ap.add_argument("--pin-file", type=Path, default=DEFAULT_PIN_FILE)
     ap.add_argument("--out-dir", type=Path, default=find_default_out_dir())
+    ap.add_argument("--dashboard-job-id", type=str, default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_scan = sub.add_parser("scan-bin")
@@ -52,15 +53,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pt = sub.add_parser("pick-and-throw")
     p_pt.add_argument("--stage-a-json", type=Path, default=DEFAULT_STAGE_A_JSON)
+    p_pt.add_argument("--stage-a-pet", type=Path, default=None)
+    p_pt.add_argument("--stage-a-can", type=Path, default=None)
+    p_pt.add_argument("--stage-a-other", type=Path, default=None)
     p_pt.add_argument("--trig-j5-override", type=float, default=None)
     p_pt.add_argument("--grasp-current-ma", type=int, default=GRASP_CURRENT_MA)
     p_pt.add_argument("--open-current-ma", type=int, default=OPEN_BOOST_MA)
     p_pt.add_argument("--vel-scale-override", type=float, default=None)
     p_pt.add_argument("--landing-cam", type=str, default=DEFAULT_LANDING_CAM)
     p_pt.add_argument("--landing-cam-rotate", type=int, choices=(0, 90, 180, 270), default=180)
-    p_pt.add_argument("--target-cls", choices=("can", "pet"), default="can")
+    p_pt.add_argument("--no-landing-cam", action="store_true")
+    p_pt.add_argument("--target-cls", choices=("can", "pet", "other", "auto"), default="can")
+    p_pt.add_argument("--target-xy-mm", nargs=2, type=float, metavar=("X_MM", "Y_MM"), default=None)
+    p_pt.add_argument("--target-match-radius-mm", type=float, default=125.0)
     p_pt.add_argument("--nominal-height-mm", type=float, default=NOMINAL_CAN_HEIGHT_MM)
     p_pt.add_argument("--grasp-z-override", type=float, default=None)
+    p_pt.add_argument("--require-vision-verify", action="store_true")
     return ap
 
 

@@ -1,7 +1,9 @@
 """Decoupled D455F capture + YOLO inference + atomic FrameBundle dataset capture."""
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -22,8 +24,169 @@ SPEC_MIN_Z_M = 0.520
 SPEC_CONF_TAU_DEFAULT = 0.75
 SPEC_MARGIN_TAU_DEFAULT = 0.15
 DIAGNOSTIC_CANDIDATE_CONF = 0.25
+DEFAULT_CONF_THRESH = 0.50
+STABLE_AFTER_S = 2.0
 STALE_AFTER_S = 2.0
 RS_SITE_FALLBACK = "/home/umm/.local/lib/python3.12/site-packages"
+
+DEFAULT_Z_TABLE_MM = -25.7
+CLASS_NOMINAL_HEIGHT_MM: dict[str, float] = {"can": 105.0, "pet": 68.0, "other": 70.0}
+GRASP_ZONE_X_MM: tuple[float, float] = (240.0, 560.0)
+GRASP_ZONE_Y_MM: tuple[float, float] = (-220.0, 270.0)
+
+_MOCK_K = np.array(
+    [[645.6415405273438, 0.0, 646.6026611328125], [0.0, 645.0780029296875, 420.176513671875], [0.0, 0.0, 1.0]],
+    dtype=np.float64,
+)
+_MOCK_DIST = np.array(
+    [-0.054762206971645355, 0.06272073090076447, -0.00016056546883191913, 0.00034611945739015937, -0.020069943740963936],
+    dtype=np.float64,
+)
+_MOCK_T_EE_CAM = np.array(
+    [
+        [-0.9996165645774358, 0.012143932066865128, 0.02488470888637856, -0.021484799572090242],
+        [-0.012080365347259772, -0.9999233758171194, 0.0027031958072132878, 0.04325197455397117],
+        [0.024915629542140105, 0.002401542931279088, 0.9996866729111014, 0.03685279876968226],
+        [0.0, 0.0, 0.0, 1.0],
+    ],
+    dtype=np.float64,
+)
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
+def _rz(rad: float) -> np.ndarray:
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def _ry(rad: float) -> np.ndarray:
+    c, s = math.cos(rad), math.sin(rad)
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+
+def _posx_to_T(posx_mm_deg: list[float] | np.ndarray) -> np.ndarray:
+    rx, ry, rz = [math.radians(float(v)) for v in posx_mm_deg[3:6]]
+    T = np.eye(4, dtype=np.float64)
+    T[:3, :3] = _rz(rx) @ _ry(ry) @ _rz(rz)
+    T[:3, 3] = np.array([float(posx_mm_deg[0]), float(posx_mm_deg[1]), float(posx_mm_deg[2])]) / 1000.0
+    return T
+
+
+def _fk_flange_pos_mm(posj_deg: list[float]) -> np.ndarray | None:
+    try:
+        from tools.throw_bench.common import fk_e0509
+
+        p_fl, _ = fk_e0509(posj_deg, tcp_z_offset_m=0.0)
+        return np.asarray(p_fl, dtype=np.float64) * 1000.0
+    except Exception:
+        return None
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_verified_handeye(
+    project_root: Path,
+    mock_camera: bool = False,
+) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, str | None, bool]:
+    cal_dir = project_root / "cal" / "2026-12-21-handeye-341522302478"
+    cam_path = cal_dir / "camera.json"
+    tee_path = cal_dir / "T_ee_cam.json"
+    sums_path = cal_dir / "SHA256SUMS"
+    if not (cam_path.is_file() and tee_path.is_file() and sums_path.is_file()):
+        if mock_camera:
+            return _MOCK_K.copy(), _MOCK_DIST.copy(), _MOCK_T_EE_CAM.copy(), "mock_handeye", True
+        return None, None, None, None, False
+    expected: dict[str, str] = {}
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        parts = line.strip().split()
+        if len(parts) == 2:
+            expected[parts[1].lstrip("*")] = parts[0]
+    for name, fpath in (("camera.json", cam_path), ("T_ee_cam.json", tee_path)):
+        if name not in expected or _sha256_file(fpath) != expected[name]:
+            return None, None, None, str(cam_path), False
+    cam_data = json.loads(cam_path.read_text(encoding="utf-8"))
+    tee_data = json.loads(tee_path.read_text(encoding="utf-8"))
+    if str(cam_data.get("serial")) != ALLOWED_SERIAL or str(tee_data.get("camera_serial")) != ALLOWED_SERIAL:
+        return None, None, None, str(cam_path), False
+    k_mat = np.array(cam_data["K"], dtype=np.float64)
+    dist = np.array(cam_data["dist"], dtype=np.float64)
+    t_ee_cam = np.array(tee_data["matrix"], dtype=np.float64)
+    return k_mat, dist, t_ee_cam, str(cam_path), True
+
+
+def check_table_view_ready(
+    robot_snapshot: dict[str, Any] | None,
+    t_ee_cam: np.ndarray | None,
+    max_fk_err_mm: float = 10.0,
+) -> tuple[bool, np.ndarray | None, str | None]:
+    if t_ee_cam is None:
+        return False, None, "handeye_missing"
+    if not isinstance(robot_snapshot, dict) or not robot_snapshot.get("connected"):
+        return False, None, "robot_disconnected"
+    if robot_snapshot.get("robot_state") != 1:
+        return False, None, "robot_not_standby"
+    if robot_snapshot.get("busy"):
+        return False, None, "robot_busy"
+    age = robot_snapshot.get("posj_age_s")
+    if age is None or float(age) > 1.0:
+        return False, None, "stale_robot_pose"
+    posx = robot_snapshot.get("posx_mm_deg")
+    posj = robot_snapshot.get("posj_deg")
+    if not (isinstance(posx, list) and len(posx) == 6 and isinstance(posj, list) and len(posj) == 6):
+        return False, None, "missing_robot_pose"
+    fk_mm = _fk_flange_pos_mm(posj)
+    if fk_mm is not None:
+        px_mm = np.array([float(posx[0]), float(posx[1]), float(posx[2])], dtype=np.float64)
+        if float(np.linalg.norm(px_mm - fk_mm)) > max_fk_err_mm:
+            return False, None, "fk_posx_mismatch"
+    T_base_cam = _posx_to_T(posx) @ t_ee_cam
+    if float(T_base_cam[2, 2]) >= -0.5:
+        return False, None, "camera_not_downward"
+    return True, T_base_cam, None
+
+
+def project_pixel_to_table_xy(
+    u: float,
+    v: float,
+    z_est_mm: float,
+    robot_snapshot: dict[str, Any] | None,
+    k_mat: np.ndarray | None,
+    dist: np.ndarray | None,
+    t_ee_cam: np.ndarray | None,
+    t_base_cam: np.ndarray | None = None,
+) -> tuple[float, float, bool] | None:
+    if k_mat is None or dist is None or t_ee_cam is None:
+        return None
+    if t_base_cam is None:
+        ready, t_base_cam, _ = check_table_view_ready(robot_snapshot, t_ee_cam)
+        if not ready or t_base_cam is None:
+            return None
+    pts = np.array([[[float(u), float(v)]]], dtype=np.float64)
+    und = cv2.undistortPoints(pts, k_mat, dist)
+    xn, yn = float(und[0, 0, 0]), float(und[0, 0, 1])
+    d_cam = np.array([xn, yn, 1.0], dtype=np.float64)
+    d_cam /= np.linalg.norm(d_cam)
+    d_base = t_base_cam[:3, :3] @ d_cam
+    o_base = t_base_cam[:3, 3]
+    if abs(float(d_base[2])) < 1e-6:
+        return None
+    t = (float(z_est_mm) / 1000.0 - float(o_base[2])) / float(d_base[2])
+    if t <= 0.0:
+        return None
+    p = o_base + t * d_base
+    x_mm = float(p[0] * 1000.0)
+    y_mm = float(p[1] * 1000.0)
+    in_zone = (GRASP_ZONE_X_MM[0] <= x_mm <= GRASP_ZONE_X_MM[1]) and (GRASP_ZONE_Y_MM[0] <= y_mm <= GRASP_ZONE_Y_MM[1])
+    return round(x_mm, 1), round(y_mm, 1), bool(in_zone)
 
 DATASET_LABELS = ("pet", "can", "other", "ood_reject", "unlabeled")
 LEGACY_LABEL_ALIASES = {"plastic": "pet", "general": "other"}
@@ -344,12 +507,17 @@ class VisionWorker:
 
         self.models = discover_models(self.project_root)
         self.model_map = {m["key"]: m for m in self.models}
-        self._k_mat, self._dist, self._cal_path = _load_camera_intrinsics(self.project_root)
+        self._k_mat, self._dist, self._t_ee_cam, self._cal_path, self._cal_verified = _load_verified_handeye(
+            self.project_root, mock_camera=self.mock_camera
+        )
+        self._select_lock = threading.Lock()
+        self._selected_previews: dict[str, bytes] = {}
+        self._selected_order: list[str] = []
 
         self._cfg_lock = threading.Lock()
         self._config = {
             "model_key": default_model if default_model in self.model_map else (self.models[0]["key"] if self.models else "mock"),
-            "conf_thresh": 0.15,
+            "conf_thresh": DEFAULT_CONF_THRESH,
             "iou_thresh": 0.45,
             "show_masks": True,
             "show_boxes": True,
@@ -848,6 +1016,29 @@ class VisionWorker:
             overlay_bgr = self._draw_overlay(frame.color_bgr, raw_dets, evaluated, markers, cfg)
             depth_vis, depth_stats = self._colorize_depth(frame.depth_u16, frame.depth_scale)
 
+            robot_snap = self.robot_snapshot_fn() if self.robot_snapshot_fn else None
+            ready, T_bc_now, _ = check_table_view_ready(robot_snap, self._t_ee_cam)
+            for idx_d, ev in enumerate(evaluated):
+                x1, y1, x2, y2 = [float(v) for v in ev["xyxy"]]
+                cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+                ev["det_idx"] = idx_d
+                ev["cx"] = round(cx, 1)
+                ev["cy"] = round(cy, 1)
+                if ready and T_bc_now is not None:
+                    z_est_mm = DEFAULT_Z_TABLE_MM + float(CLASS_NOMINAL_HEIGHT_MM.get(str(ev.get("cls_name")), 70.0))
+                    proj = project_pixel_to_table_xy(
+                        cx, cy, z_est_mm, robot_snap, self._k_mat, self._dist, self._t_ee_cam, t_base_cam=T_bc_now
+                    )
+                    if proj is not None:
+                        ev["est_base_xy_mm"] = [proj[0], proj[1]]
+                        ev["in_grasp_zone"] = proj[2]
+                    else:
+                        ev["est_base_xy_mm"] = None
+                        ev["in_grasp_zone"] = False
+                else:
+                    ev["est_base_xy_mm"] = None
+                    ev["in_grasp_zone"] = False
+
             # Encode once outside locks so all MJPEG viewers share identical bytes.
             ok_ov, ov_buf = cv2.imencode(".jpg", overlay_bgr, enc_params)
             ok_rw, rw_buf = cv2.imencode(".jpg", frame.color_bgr, enc_params)
@@ -960,11 +1151,147 @@ class VisionWorker:
                     "depth_stats": bundle.depth_stats,
                     "summary_decision": "HOLD" if (stale or not visible_dets or any(d["decision"] == "HOLD" for d in visible_dets)) else "PASS",
                     "first_hold_reason": first_reason,
+                    "image_size": [int(bundle.raw_bgr.shape[1]), int(bundle.raw_bgr.shape[0])],
+                    "cal_verified": bool(self._cal_verified),
                 }
             )
+        robot_snap_now = self.robot_snapshot_fn() if self.robot_snapshot_fn else None
+        tv_ready, _, tv_reason = check_table_view_ready(robot_snap_now, self._t_ee_cam)
+        st["table_view_ready"] = bool(tv_ready and self._cal_verified)
+        st["table_view_reason"] = None if st["table_view_ready"] else (tv_reason or "cal_unverified")
         st["config"] = self.get_config()
         st["models"] = [{"key": m["key"], "label": m["label"]} for m in self.models]
         return st
+
+    def select_detection_at_pixel(
+        self,
+        u: float | None = None,
+        v: float | None = None,
+        det_idx: int | None = None,
+        robot_snapshot: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        bundle = self.get_latest_bundle()
+        if bundle is None:
+            raise ValueError("영상 프레임이 없습니다.")
+        age = max(0.0, time.monotonic() - bundle.t_capture_mono)
+        if age > STALE_AFTER_S:
+            raise ValueError("카메라 프레임이 지연(STALE) 상태입니다.")
+        if bundle.serial != ALLOWED_SERIAL:
+            raise ValueError("허용되지 않은 카메라 시리얼입니다.")
+        if not self._cal_verified:
+            raise ValueError("검증된 핸드아이 보정값이 없습니다.")
+        ready, T_bc, reason = check_table_view_ready(robot_snapshot, self._t_ee_cam)
+        if not ready or T_bc is None:
+            raise ValueError(f"현재 로봇 자세에서는 작업대 좌표를 확정할 수 없습니다 ({reason}).")
+
+        cfg = self.get_config()
+        min_sel_conf = min(float(cfg["conf_thresh"]), 0.45)
+        dets = bundle.detections
+        chosen: dict[str, Any] | None = None
+
+        if det_idx is not None:
+            target_idx = int(det_idx)
+            for d in dets:
+                if int(d.get("det_idx", -1)) == target_idx:
+                    chosen = d
+                    break
+            if chosen is None:
+                raise ValueError("선택한 검출 항목을 최신 프레임에서 찾을 수 없습니다.")
+        else:
+            if u is None or v is None:
+                raise ValueError("클릭 좌표(u, v) 또는 det_idx가 필요합니다.")
+            px_u, px_v = float(u), float(v)
+            h, w = bundle.raw_bgr.shape[:2]
+            if not (0.0 <= px_u <= float(w) and 0.0 <= px_v <= float(h)):
+                raise ValueError("클릭 좌표가 영상 범위를 벗어났습니다.")
+            containing: list[tuple[float, dict[str, Any]]] = []
+            nearest: list[tuple[float, dict[str, Any]]] = []
+            for d in dets:
+                if float(d.get("conf", 0.0)) < min_sel_conf:
+                    continue
+                x1, y1, x2, y2 = [float(val) for val in d["xyxy"]]
+                if x1 <= px_u <= x2 and y1 <= px_v <= y2:
+                    area = max(1.0, (x2 - x1) * (y2 - y1))
+                    containing.append((area, d))
+                else:
+                    dx = max(0.0, x1 - px_u, px_u - x2)
+                    dy = max(0.0, y1 - px_v, px_v - y2)
+                    dist_px = math.hypot(dx, dy)
+                    if dist_px <= 28.0:
+                        nearest.append((dist_px, d))
+            if containing:
+                containing.sort(key=lambda item: item[0])
+                chosen = containing[0][1]
+            elif nearest:
+                nearest.sort(key=lambda item: item[0])
+                chosen = nearest[0][1]
+            if chosen is None:
+                raise ValueError("클릭 위치에 선택 가능한 객체가 없습니다.")
+
+        cls_name = str(chosen["cls_name"])
+        x1, y1, x2, y2 = [float(val) for val in chosen["xyxy"]]
+        cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        z_est_mm = DEFAULT_Z_TABLE_MM + float(CLASS_NOMINAL_HEIGHT_MM.get(cls_name, 70.0))
+        proj = project_pixel_to_table_xy(
+            cx, cy, z_est_mm, robot_snapshot, self._k_mat, self._dist, self._t_ee_cam, t_base_cam=T_bc
+        )
+        if proj is None:
+            raise ValueError("픽셀→작업대 좌표 투영에 실패했습니다.")
+        est_x, est_y, in_zone = proj
+
+        min_same_dist: float | None = None
+        for d in dets:
+            if int(d.get("det_idx", -1)) == int(chosen.get("det_idx", -2)):
+                continue
+            if str(d.get("cls_name")) != cls_name or float(d.get("conf", 0.0)) < 0.45:
+                continue
+            ox1, oy1, ox2, oy2 = [float(val) for val in d["xyxy"]]
+            ocx, ocy = 0.5 * (ox1 + ox2), 0.5 * (oy1 + oy2)
+            oproj = project_pixel_to_table_xy(
+                ocx, ocy, z_est_mm, robot_snapshot, self._k_mat, self._dist, self._t_ee_cam, t_base_cam=T_bc
+            )
+            if oproj is not None:
+                dm = math.hypot(oproj[0] - est_x, oproj[1] - est_y)
+                if min_same_dist is None or dm < min_same_dist:
+                    min_same_dist = round(dm, 1)
+
+        vis = bundle.raw_bgr.copy()
+        sel_col = (255, 225, 0) if in_zone else (0, 120, 255)
+        cv2.rectangle(vis, (int(round(x1)), int(round(y1))), (int(round(x2)), int(round(y2))), sel_col, 4)
+        cv2.drawMarker(vis, (int(round(cx)), int(round(cy))), sel_col, cv2.MARKER_CROSS, 28, 3)
+        lbl = f"SEL {cls_name} {chosen['conf']:.2f} ({est_x:.0f},{est_y:.0f})mm"
+        cv2.rectangle(vis, (12, 12), (min(vis.shape[1] - 12, 12 + len(lbl) * 14), 52), (16, 20, 26), -1)
+        cv2.putText(vis, lbl, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.72, sel_col, 2)
+        ok_enc, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality])
+        sel_id = uuid.uuid4().hex[:12]
+        if ok_enc:
+            with self._select_lock:
+                self._selected_previews[sel_id] = buf.tobytes()
+                self._selected_order.append(sel_id)
+                while len(self._selected_order) > 10:
+                    old = self._selected_order.pop(0)
+                    self._selected_previews.pop(old, None)
+
+        return {
+            "select_id": sel_id,
+            "frame_id": bundle.frame_id,
+            "det_idx": int(chosen.get("det_idx", 0)),
+            "cls_name": cls_name,
+            "conf": float(chosen["conf"]),
+            "xyxy": [round(val, 1) for val in chosen["xyxy"]],
+            "cx": round(cx, 1),
+            "cy": round(cy, 1),
+            "est_base_xy_mm": [est_x, est_y],
+            "in_grasp_zone": in_zone,
+            "min_same_class_dist_mm": min_same_dist,
+            "ambiguous_neighbor": bool(min_same_dist is not None and min_same_dist < 110.0),
+            "robot_pose_posj_deg": list(robot_snapshot["posj_deg"]) if robot_snapshot and robot_snapshot.get("posj_deg") else None,
+            "preview_url": f"/api/sort/select_preview/{sel_id}",
+        }
+
+    def get_selection_preview(self, select_id: str) -> bytes | None:
+        with self._select_lock:
+            return self._selected_previews.get(select_id)
 
     def freeze_current(self, robot_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
         bundle = self.get_latest_bundle()

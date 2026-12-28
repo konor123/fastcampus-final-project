@@ -4,16 +4,33 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from sort_motion.core.limits import MAX_FLANGE_SPEED_MPS
+from sort_motion.core.limits import (
+    LONG_MAX_VEL_SCALE,
+    LONG_MIN_VEL_SCALE,
+    MAX_FLANGE_SPEED_MPS,
+    MAX_VEL_SCALE,
+    MIN_VEL_SCALE,
+)
 from sort_motion.core.registers import DRL_IDLE_STATES, MARKER_OK, ROBOT_STATE_STANDBY
 
 
-def evaluate_preflight_dashboard(d_state: dict[str, Any]) -> dict[str, Any]:
+def evaluate_preflight_dashboard(
+    d_state: dict[str, Any],
+    allow_armed_job_id: str | None = None,
+) -> dict[str, Any]:
     lock = d_state.get("lock", {})
-    if lock.get("armed", False):
-        raise RuntimeError("대시보드 lock.armed == true: 제어기 충돌 방지를 위해 중단합니다.")
-    if lock.get("stop_latched", False):
-        raise RuntimeError("대시보드 lock.stop_latched == true: 정지 잠금 해제 전 실행 금지.")
+    robot = d_state.get("robot", {})
+    sort_job = robot.get("sort_job") or {}
+    if lock.get("stop_latched", False) or robot.get("stop_latched", False):
+        raise RuntimeError("대시보드 stop_latched == true: 정지 잠금 해제 전 실행 금지.")
+    if allow_armed_job_id is None:
+        if lock.get("armed", False):
+            raise RuntimeError("대시보드 lock.armed == true: 제어기 충돌 방지를 위해 중단합니다.")
+        if sort_job.get("running", False):
+            raise RuntimeError("대시보드 sort_job 실행 중: 중복 실행 방지를 위해 중단합니다.")
+    else:
+        if not sort_job.get("running", False) or str(sort_job.get("job_id") or "") != str(allow_armed_job_id):
+            raise RuntimeError("대시보드 작업 ID가 일치하지 않거나 활성 작업이 아닙니다.")
     if not d_state.get("vision", {}).get("connected", False):
         raise RuntimeError("D455F 카메라 미연결")
     if not d_state.get("vision", {}).get("serial_ok", False):
@@ -22,6 +39,34 @@ def evaluate_preflight_dashboard(d_state: dict[str, Any]) -> dict[str, Any]:
         "dashboard_lock": lock,
         "vision_frame_id": d_state["vision"].get("frame_id", 0),
     }
+
+
+def validate_stage_a_doc(doc: Any, expected_tag_id: int | None = None) -> tuple[bool, str]:
+    if not isinstance(doc, dict):
+        return False, "JSON 객체 아님"
+    if not doc.get("ok"):
+        return False, "stage-a ok != true"
+    if expected_tag_id is not None:
+        try:
+            doc_tid = int(doc.get("tag_id"))
+        except (TypeError, ValueError):
+            return False, "tag_id 누락"
+        if doc_tid != int(expected_tag_id):
+            return False, f"tag_id 불일치 ({doc_tid} != {expected_tag_id})"
+    plan = doc.get("refined_plan")
+    if not isinstance(plan, dict) or not plan.get("feasible"):
+        return False, "refined_plan 불가"
+    try:
+        vs = float(plan["vel_scale"])
+    except (KeyError, TypeError, ValueError):
+        return False, "vel_scale 누락"
+    if not math.isfinite(vs):
+        return False, "vel_scale 비유한값"
+    profile = str(plan.get("profile") or "c45")
+    lo, hi = (LONG_MIN_VEL_SCALE, LONG_MAX_VEL_SCALE) if profile == "long" else (MIN_VEL_SCALE, MAX_VEL_SCALE)
+    if not (lo <= vs <= hi):
+        return False, f"vel_scale 범위 오류 ({vs:.4f} not in [{lo}, {hi}])"
+    return True, "ok"
 
 
 def evaluate_preflight_robot_state(st: dict[str, Any]) -> None:
@@ -68,6 +113,7 @@ def evaluate_grasp_verify(
     detections_after: list[dict[str, Any]],
     ver_uv: tuple[float, float] | None,
     target_cls: str = "can",
+    require_vision: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     pulse_ok = 150 <= grasp["pos_pulse"] <= 620
     cur_ok = abs(grasp["cur_ma"]) >= 80
@@ -97,4 +143,7 @@ def evaluate_grasp_verify(
         "lift_pos_pulse": lift_read["pos_pulse"],
         "lift_cur_ma": lift_read["cur_ma"],
     }
-    return gv, bool(pulse_ok and cur_ok and lift_hold_ok)
+    base_ok = bool(pulse_ok and cur_ok and lift_hold_ok)
+    if require_vision:
+        return gv, bool(base_ok and (vision_ok is not False))
+    return gv, base_ok

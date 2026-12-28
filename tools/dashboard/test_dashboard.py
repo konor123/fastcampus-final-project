@@ -34,6 +34,7 @@ from tools.dashboard.robot_bridge import (  # noqa: E402
     BridgeError,
     MockRobotBackend,
     ThreadingUnixHTTPServer,
+    handle_ros_cmd_dict,
     make_handler as make_bridge_handler,
 )
 from tools.dashboard.server import (  # noqa: E402
@@ -43,6 +44,8 @@ from tools.dashboard.server import (  # noqa: E402
     make_handler as make_server_handler,
 )
 from tools.dashboard.vision_worker import (  # noqa: E402
+    DEFAULT_CONF_THRESH,
+    SPEC_CONF_TAU_DEFAULT,
     VisionWorker,
     evaluate_spec300_detections,
 )
@@ -97,6 +100,31 @@ class TestAuthAndLock(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 429)
         # Allowed after lockout expires
         pg.verify("123456", "1.2.3.4", now_mono=t0 + 35)
+
+    def test_persistent_pin_file_preservation_and_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pfile = Path(td) / "pin.txt"
+            pg_created = PinGuard(pin_file=pfile)
+            self.assertTrue(pg_created.pin_required)
+            self.assertTrue(pfile.is_file())
+            self.assertEqual(stat.S_IMODE(os.stat(pfile).st_mode), 0o600)
+            initial_val = pfile.read_text(encoding="utf-8").strip()
+            self.assertEqual(len(initial_val), 6)
+
+            # Re-instantiating preserves the exact existing PIN unchanged
+            pg_reloaded = PinGuard(pin_file=pfile)
+            pg_reloaded.verify(initial_val, "127.0.0.1", now_mono=10.0)
+            self.assertEqual(pfile.read_text(encoding="utf-8").strip(), initial_val)
+
+            # Explicit fixed PIN file stays intact across restarts
+            fixed_file = Path(td) / "fixed_pin.txt"
+            fixed_file.write_text("246810\n", encoding="utf-8")
+            os.chmod(fixed_file, 0o600)
+            pg_fixed = PinGuard(pin_file=fixed_file)
+            pg_fixed.verify("246810", "127.0.0.1", now_mono=20.0)
+            with self.assertRaises(AuthError):
+                pg_fixed.verify("000000", "127.0.0.1", now_mono=21.0)
+            self.assertEqual(fixed_file.read_text(encoding="utf-8").strip(), "246810")
 
     def test_lock_arm_watchdog_and_stop(self) -> None:
         lock = ControlLock(lease_ttl_s=90.0, arm_ttl_s=30.0, audit=AuditLog())
@@ -251,7 +279,13 @@ class TestBridgeAndServerIntegration(unittest.TestCase):
         self.tmp = Path(self.tmpdir.name)
         self.sock_path = str(self.tmp / "bridge.sock")
         self.bridge_token = "test-bridge-token-xyz"
-        self.backend = MockRobotBackend(control_mode="live", alarm_log_path=self.tmp / "alarms.jsonl")
+        self.backend = MockRobotBackend(
+            control_mode="live",
+            alarm_log_path=self.tmp / "alarms.jsonl",
+            project_root=self.tmp,
+            runtime_dir=self.tmp,
+            allow_tmp_fallback=False,
+        )
         self.backend.start()
         self.bridge_httpd = ThreadingUnixHTTPServer(self.sock_path, make_bridge_handler(self.backend, self.bridge_token))
         os.chmod(self.sock_path, 0o600)
@@ -374,16 +408,27 @@ class TestBridgeAndServerIntegration(unittest.TestCase):
         self.assertIn('data-view="depth"', html_text)
         self.assertNotIn("depthValidBar", html_text)
         self.assertNotIn("depth-health", html_text)
+        self.assertIn('id="confVal" class="mono">0.50</strong>', html_text)
+        self.assertIn('id="confSlider" type="range" min="0.05" max="0.95" step="0.05" value="0.50"', html_text)
+        self.assertIn('data-conf="0.50"', html_text)
 
         # State + Snapshot + SSE
         st, _, raw = self._req("GET", "/api/state", headers=auth_a)
         self.assertEqual(st, 200)
         state = json.loads(raw)
         self.assertTrue(state["vision"]["has_frame"])
+        self.assertAlmostEqual(DEFAULT_CONF_THRESH, 0.50, places=2)
+        self.assertAlmostEqual(state["vision"]["config"]["conf_thresh"], 0.50, places=2)
+        self.assertAlmostEqual(state["vision"]["config"]["spec_conf_tau"], SPEC_CONF_TAU_DEFAULT, places=2)
         self.assertNotIn(state["vision"]["first_hold_reason"], ("depth_sparse", "below_min_z"))
         for det in state["vision"]["detections"]:
             self.assertNotIn("depth_sparse", det["hold_reasons"])
             self.assertNotIn("below_min_z", det["hold_reasons"])
+
+        # Updating conf_thresh dynamically still works
+        updated = self.vision.update_config({"conf_thresh": 0.25})
+        self.assertAlmostEqual(updated["conf_thresh"], 0.25, places=2)
+        self.vision.update_config({"conf_thresh": DEFAULT_CONF_THRESH})
 
         st, hdrs, jpg = self._req("GET", "/api/snapshot?view=overlay", headers=auth_a)
         self.assertEqual(st, 200)
@@ -438,6 +483,218 @@ class TestBridgeAndServerIntegration(unittest.TestCase):
         res = json.loads(raw)
         self.assertTrue(res["lock"]["stop_latched"])
         self.assertFalse(res["lock"]["armed"])
+
+    def test_sort_job_gating_exclusion_stop_and_cache(self) -> None:
+        # Readonly backend blocks sort jobs
+        ro_backend = MockRobotBackend(
+            control_mode="readonly",
+            alarm_log_path=self.tmp / "ro_alarms.jsonl",
+            project_root=self.tmp,
+            runtime_dir=self.tmp / "ro",
+            allow_tmp_fallback=False,
+        )
+        with self.assertRaises(BridgeError) as ctx:
+            ro_backend.start_sort_job({"kind": "scan_bin", "bin_cls": "can", "armed": True, "generation": 1})
+        self.assertEqual(ctx.exception.status, 403)
+
+        # Authenticate two users
+        nonce_a = "sort-aaaa-1111"
+        st, hdrs, _ = self._req("POST", "/api/auth/login", body={"pin": "654321", "name": "Alice", "tab_nonce": nonce_a})
+        self.assertEqual(st, 200)
+        cookie_a = hdrs["Set-Cookie"].split(";", 1)[0]
+        auth_a = {"Cookie": cookie_a, "X-Tab-Nonce": nonce_a}
+
+        nonce_b = "sort-bbbb-2222"
+        st, hdrs, _ = self._req("POST", "/api/auth/login", body={"pin": "654321", "name": "Bob", "tab_nonce": nonce_b})
+        self.assertEqual(st, 200)
+        cookie_b = hdrs["Set-Cookie"].split(";", 1)[0]
+        auth_b = {"Cookie": cookie_b, "X-Tab-Nonce": nonce_b}
+
+        # Denied before lock + ARM
+        st, _, _ = self._req("POST", "/api/sort/start", body={"kind": "scan_bin", "bin_cls": "can", "tab_nonce": nonce_a}, headers=auth_a)
+        self.assertEqual(st, 403)
+
+        st, _, _ = self._req("POST", "/api/lock/acquire", body={"name": "Alice", "tab_nonce": nonce_a}, headers=auth_a)
+        self.assertEqual(st, 200)
+        st, _, raw = self._req("POST", "/api/robot/arm", body={"armed": True, "tab_nonce": nonce_a}, headers=auth_a)
+        self.assertEqual(st, 200)
+        gen = json.loads(raw)["lock"]["generation"]
+
+        # Uncalibrated bin and invalid parameter rejected
+        st, _, _ = self._req(
+            "POST",
+            "/api/sort/start",
+            body={"kind": "pick_and_throw", "target_cls": "can", "generation": gen, "tab_nonce": nonce_a},
+            headers=auth_a,
+        )
+        self.assertEqual(st, 409)
+        st, _, _ = self._req(
+            "POST",
+            "/api/sort/start",
+            body={"kind": "pick_and_throw", "target_cls": "can", "grasp_current_ma": 900, "generation": gen, "tab_nonce": nonce_a},
+            headers=auth_a,
+        )
+        self.assertEqual(st, 400)
+
+        # Start calibrate_bin for can
+        st, _, raw = self._req(
+            "POST",
+            "/api/sort/start",
+            body={"kind": "calibrate_bin", "bin_cls": "can", "generation": gen, "tab_nonce": nonce_a},
+            headers=auth_a,
+        )
+        self.assertEqual(st, 202)
+        job_id = json.loads(raw)["job_id"]
+        job_token = self.backend._active_job_token
+        self.assertTrue(job_token)
+
+        # Internal verify endpoint: valid loopback OK, bad token 403, proxy header 403
+        st, _, _ = self._req(
+            "POST",
+            "/api/internal/verify_sort_job",
+            body={"job_id": job_id, "job_token": "wrong"},
+            headers=auth_a,
+        )
+        self.assertEqual(st, 403)
+        st, _, _ = self._req(
+            "POST",
+            "/api/internal/verify_sort_job",
+            body={"job_id": job_id, "job_token": job_token},
+            headers={**auth_a, "CF-Connecting-IP": "203.0.113.55"},
+        )
+        self.assertEqual(st, 403)
+        st, _, _ = self._req(
+            "POST",
+            "/api/internal/verify_sort_job",
+            body={"job_id": job_id, "job_token": job_token},
+            headers=auth_a,
+        )
+        self.assertEqual(st, 200)
+
+        # Mutual exclusion while job runs
+        st, _, _ = self._req("POST", "/api/robot/jog_joint", body={"j_idx": 0, "delta_deg": 2.0, "generation": gen, "tab_nonce": nonce_a}, headers=auth_a)
+        self.assertEqual(st, 409)
+        st, _, _ = self._req("POST", "/api/robot/gripper", body={"action": "read", "tab_nonce": nonce_a}, headers=auth_a)
+        self.assertEqual(st, 409)
+        st, _, _ = self._req("POST", "/api/sort/start", body={"kind": "scan_bin", "bin_cls": "pet", "generation": gen, "tab_nonce": nonce_a}, headers=auth_a)
+        self.assertEqual(st, 409)
+        st, _, _ = self._req("POST", "/api/lock/takeover", body={"pin": "654321", "name": "Bob", "tab_nonce": nonce_b}, headers=auth_b)
+        self.assertEqual(st, 409)
+        ros_res = handle_ros_cmd_dict(self.backend, {"op": "move_joint", "posj_deg": [0, 0, 90, 0, 90, 0]})
+        self.assertFalse(ros_res["ok"])
+
+        # Wait for mock calibrate_bin completion
+        deadline = time.monotonic() + 3.0
+        while self.backend.get_status()["sort_job"]["running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        st_done = self.backend.get_status()
+        self.assertFalse(st_done["sort_job"]["running"])
+        self.assertTrue(st_done["sort_job"]["ok"])
+        self.assertTrue(st_done["sort_bins"]["can"]["stage_a_ready"])
+        self.assertFalse(st_done["sort_bins"]["pet"]["stage_a_ready"])
+        self.assertFalse(st_done["sort_bins"]["other"]["stage_a_ready"])
+
+        # Starting stage_a invalidates previous stage_a cache immediately; STOP aborts mid-run
+        st, _, _ = self._req(
+            "POST",
+            "/api/sort/start",
+            body={"kind": "stage_a", "bin_cls": "can", "generation": gen, "tab_nonce": nonce_a},
+            headers=auth_a,
+        )
+        self.assertEqual(st, 202)
+        self.assertFalse(self.backend.get_sort_bins_status()["can"]["stage_a_ready"])
+        st, _, raw = self._req("POST", "/api/robot/estop", body={"reason": "test_job_stop"}, headers=auth_b)
+        self.assertEqual(st, 200)
+        res_stop = json.loads(raw)
+        self.assertTrue(res_stop["lock"]["stop_latched"])
+        self.assertTrue(res_stop["bridge"]["stop_state"]["child_reaped"])
+        self.assertFalse(self.backend.get_status()["sort_job"]["running"])
+
+        # Reset stop, re-calibrate, then test hidden-tab dead-man STOP during pick_and_throw
+        self._req("POST", "/api/lock/acquire", body={"name": "Alice", "tab_nonce": nonce_a}, headers=auth_a)
+        st, _, _ = self._req("POST", "/api/robot/reset_stop", body={"tab_nonce": nonce_a}, headers=auth_a)
+        self.assertEqual(st, 200)
+        st, _, raw = self._req("POST", "/api/robot/arm", body={"armed": True, "tab_nonce": nonce_a}, headers=auth_a)
+        gen = json.loads(raw)["lock"]["generation"]
+        self._req("POST", "/api/sort/start", body={"kind": "calibrate_bin", "bin_cls": "can", "generation": gen, "tab_nonce": nonce_a}, headers=auth_a)
+        deadline = time.monotonic() + 3.0
+        while self.backend.get_status()["sort_job"]["running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.backend.get_sort_bins_status()["can"]["stage_a_ready"])
+
+        st, _, _ = self._req(
+            "POST",
+            "/api/sort/start",
+            body={"kind": "pick_and_throw", "target_cls": "auto", "generation": gen, "tab_nonce": nonce_a},
+            headers=auth_a,
+        )
+        self.assertEqual(st, 202)
+        st, _, _ = self._req("POST", "/api/lock/heartbeat", body={"visible": False, "tab_nonce": nonce_a}, headers=auth_a)
+        self.assertEqual(st, 200)
+        self.assertTrue(self.backend.get_status()["stop_latched"])
+        self.assertFalse(self.backend.get_status()["sort_job"]["running"])
+
+    def test_click_select_and_artifact_whitelist(self) -> None:
+        # Poll once so vision worker gets stationary HOME robot snapshot
+        self.bridge_client.poll_status()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            st_v = self.vision.get_status()
+            if st_v.get("table_view_ready") and st_v.get("detections") and st_v["detections"][0].get("est_base_xy_mm"):
+                break
+            time.sleep(0.06)
+
+        nonce = "sel-nonce-1111"
+        st, hdrs, _ = self._req("POST", "/api/auth/login", body={"pin": "654321", "name": "Viewer", "tab_nonce": nonce})
+        self.assertEqual(st, 200)
+        auth = {"Cookie": hdrs["Set-Cookie"].split(";", 1)[0], "X-Tab-Nonce": nonce}
+
+        # Verify new UI elements exist while preserving legacy assertions
+        st, _, html = self._req("GET", "/")
+        self.assertEqual(st, 200)
+        html_text = html.decode("utf-8")
+        for marker in ("videoSelectSvg", "sortCard", "binStatusGrid", "selThrowBtn", "sortAutoRunBtn", "selectedTargetBar"):
+            self.assertIn(marker, html_text)
+
+        # Hit-test PET box center [400..690, 290..615]
+        st, _, raw = self._req("POST", "/api/sort/select", body={"u": 500, "v": 450}, headers=auth)
+        self.assertEqual(st, 200)
+        sel = json.loads(raw)["selection"]
+        self.assertEqual(sel["cls_name"], "pet")
+        self.assertIsNotNone(sel["est_base_xy_mm"])
+        self.assertTrue(sel["in_grasp_zone"])
+
+        st, p_hdrs, p_jpg = self._req("GET", sel["preview_url"], headers=auth)
+        self.assertEqual(st, 200)
+        self.assertEqual(p_hdrs.get("Content-Type"), "image/jpeg")
+        self.assertGreater(len(p_jpg), 1000)
+
+        # Select by det_idx (other)
+        st, _, raw = self._req("POST", "/api/sort/select", body={"det_idx": 1}, headers=auth)
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["selection"]["cls_name"], "other")
+
+        # Empty area rejected
+        st, _, _ = self._req("POST", "/api/sort/select", body={"u": 50, "v": 50}, headers=auth)
+        self.assertEqual(st, 400)
+
+        # Busy robot rejects selection
+        with self.backend._lock:
+            self.backend._busy = True
+        try:
+            st, _, _ = self._req("POST", "/api/sort/select", body={"u": 500, "v": 450}, headers=auth)
+            self.assertEqual(st, 400)
+        finally:
+            with self.backend._lock:
+                self.backend._busy = False
+
+        # Artifact whitelist enforcement
+        st, _, _ = self._req("GET", "/api/sort/artifact/unknown_key", headers=auth)
+        self.assertEqual(st, 404)
+        st, _, _ = self._req("GET", "/api/sort/artifact/../secret", headers=auth)
+        self.assertEqual(st, 404)
+        st, _, _ = self._req("GET", "/api/sort/artifact/landing_post", headers=auth)
+        self.assertEqual(st, 404)
 
 
 if __name__ == "__main__":
