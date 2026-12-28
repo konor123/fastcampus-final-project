@@ -1,0 +1,1 @@
+"""External vision source adapters."""

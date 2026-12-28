@@ -1,0 +1,100 @@
+"""Pure decision guards for preflight, marker selection, Stage A, and grasp verification."""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from sort_motion.core.limits import MAX_FLANGE_SPEED_MPS
+from sort_motion.core.registers import DRL_IDLE_STATES, MARKER_OK, ROBOT_STATE_STANDBY
+
+
+def evaluate_preflight_dashboard(d_state: dict[str, Any]) -> dict[str, Any]:
+    lock = d_state.get("lock", {})
+    if lock.get("armed", False):
+        raise RuntimeError("대시보드 lock.armed == true: 제어기 충돌 방지를 위해 중단합니다.")
+    if lock.get("stop_latched", False):
+        raise RuntimeError("대시보드 lock.stop_latched == true: 정지 잠금 해제 전 실행 금지.")
+    if not d_state.get("vision", {}).get("connected", False):
+        raise RuntimeError("D455F 카메라 미연결")
+    if not d_state.get("vision", {}).get("serial_ok", False):
+        raise RuntimeError("D455F 시리얼 불일치")
+    return {
+        "dashboard_lock": lock,
+        "vision_frame_id": d_state["vision"].get("frame_id", 0),
+    }
+
+
+def evaluate_preflight_robot_state(st: dict[str, Any]) -> None:
+    if st["robot_state"] != ROBOT_STATE_STANDBY:
+        raise RuntimeError(f"robot_state={st['robot_state']} (expected 1 STANDBY)")
+
+
+def evaluate_preflight_robot_ready(st: dict[str, Any]) -> None:
+    if st["drl_state"] not in DRL_IDLE_STATES:
+        raise RuntimeError(f"다른 DRL 실행 중 (drl_state={st['drl_state']})")
+    if st["alarm_level"] >= 3:
+        raise RuntimeError(f"치명 알람 존재: {(st['alarm_level'], st['alarm_group'], st['alarm_index'])}")
+
+
+def select_valid_scan_tag_id(
+    per_id_counts: dict[int, int],
+    target_tag_id: int | None = None,
+    min_frames: int = 8,
+) -> int | None:
+    valid_ids = [mid for mid, count in per_id_counts.items() if count >= min_frames]
+    if target_tag_id is not None:
+        valid_ids = [mid for mid in valid_ids if mid == int(target_tag_id)]
+    if not valid_ids:
+        return None
+    return 1 if 1 in valid_ids else sorted(valid_ids)[0]
+
+
+def validate_stage_a_outcome(
+    res: dict[str, Any],
+    max_flange_speed_mps: float = MAX_FLANGE_SPEED_MPS,
+) -> bool:
+    return (
+        res["marker"] == MARKER_OK
+        and res["fired"] == 1
+        and res["final_pos_pulse"] <= 25
+        and res["v_flange_peak_mps"] < max_flange_speed_mps
+        and res["v_flange_peak_mps"] < 2.45
+    )
+
+
+def evaluate_grasp_verify(
+    grasp: dict[str, Any],
+    lift_read: dict[str, Any],
+    detections_after: list[dict[str, Any]],
+    ver_uv: tuple[float, float] | None,
+    target_cls: str = "can",
+) -> tuple[dict[str, Any], bool]:
+    pulse_ok = 150 <= grasp["pos_pulse"] <= 620
+    cur_ok = abs(grasp["cur_ma"]) >= 80
+    lift_hold_ok = (
+        150 <= lift_read["pos_pulse"] <= 620
+        and abs(lift_read["cur_ma"]) >= 70
+        and abs(lift_read["pos_pulse"] - grasp["pos_pulse"]) <= 45
+    )
+    vision_ok = None
+    if ver_uv is not None:
+        still_there = False
+        for d in detections_after:
+            if str(d.get("cls_name")) == target_cls and float(d.get("conf", 0.0)) >= 0.45:
+                x1a, y1a, x2a, y2a = [float(v) for v in d["xyxy"]]
+                if math.hypot(0.5 * (x1a + x2a) - ver_uv[0], 0.5 * (y1a + y2a) - ver_uv[1]) < 80.0:
+                    still_there = True
+                    break
+        vision_ok = not still_there
+
+    gv = {
+        "pulse_ok": pulse_ok,
+        "cur_ok": cur_ok,
+        "lift_hold_ok": lift_hold_ok,
+        "vision_ok": vision_ok,
+        "grasp_pos_pulse": grasp["pos_pulse"],
+        "grasp_cur_ma": grasp["cur_ma"],
+        "lift_pos_pulse": lift_read["pos_pulse"],
+        "lift_cur_ma": lift_read["cur_ma"],
+    }
+    return gv, bool(pulse_ok and cur_ok and lift_hold_ok)

@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>sort_perception</name>
+  <version>0.1.0</version>
+  <description>Verified calibration loading, SI geometry, AprilTag 36h11 detection, can localization, and dashboard vision source.</description>
+  <maintainer email="konor123@users.noreply.github.com">konor123</maintainer>
+  <license>Apache-2.0</license>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
