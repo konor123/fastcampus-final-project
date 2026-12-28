@@ -86,6 +86,9 @@ def diff_fg_boxes(
     gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
     max_ch = np.max(diff, axis=2)
     comb = np.maximum(gray, max_ch)
+    roi_comb = comb[max(0, ry1):min(h, ry2), max(0, rx1):min(w, rx2)]
+    if roi_comb.size == 0 or float(np.median(roi_comb)) > 18.0:
+        return []
     _, bw = cv2.threshold(comb, thresh, 255, cv2.THRESH_BINARY)
     # Zero out outside workbench ROI (camera mount, bottom frame rail, extreme right edge)
     roi_mask = np.zeros_like(bw)
@@ -251,8 +254,58 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-raster-iou", type=float, default=0.96)
     p.add_argument("--burst-gap-sec", type=float, default=3.0, help="note 비었을 때 연속 촬영 묶음 간격(초)")
     p.add_argument("--val-per-class", default="2,2,3", help="클래스별 val 목표 이미지 수 (pet,can,other)")
+    p.add_argument("--lock-splits-from", default=None, help="이전 field_3class_* 디렉터리에서 train/val 분할 잠금")
+    p.add_argument("--reuse-locked-labels", action="store_true", help="--lock-splits-from의 기존 라벨 .txt 재사용")
+    p.add_argument("--force-val", action="append", default=[], help="폴더명 또는 스템 부분 문자열이 일치하는 캡처를 val로 강제 배정")
     p.add_argument("--seed", type=int, default=42)
     return p
+
+
+def load_locked_splits(lock_dir: Path) -> tuple[dict[str, str], dict[str, Path]]:
+    locked_splits: dict[str, str] = {}
+    locked_labels: dict[str, Path] = {}
+    image_exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    for split in ("train", "val"):
+        img_dir = lock_dir / split / "images"
+        lbl_dir = lock_dir / split / "labels"
+        if not img_dir.is_dir():
+            continue
+        for p in sorted(img_dir.iterdir()):
+            if not p.is_file() or p.suffix.lower() not in image_exts:
+                continue
+            locked_splits[p.stem] = split
+            lp = lbl_dir / f"{p.stem}.txt"
+            if lp.is_file():
+                locked_labels[p.stem] = lp
+    return locked_splits, locked_labels
+
+
+def render_yolo_lines_on_vis(
+    vis: np.ndarray,
+    lines: list[str],
+    cid_fallback: int,
+) -> list[dict[str, Any]]:
+    h, w = vis.shape[:2]
+    obj_infos: list[dict[str, Any]] = []
+    for raw_ln in lines:
+        toks = raw_ln.strip().split()
+        if len(toks) < 7 or len(toks) % 2 != 1:
+            continue
+        cid = int(toks[0]) if toks[0].isdigit() else cid_fallback
+        coords = np.array([float(v) for v in toks[1:]], dtype=np.float32).reshape(-1, 2)
+        poly_px = np.column_stack([coords[:, 0] * w, coords[:, 1] * h])
+        pts_i32 = np.round(poly_px).astype(np.int32)
+        mask_u8 = np.zeros((h, w), dtype=np.uint8)
+        cv2.fillPoly(mask_u8, [pts_i32], 1)
+        mask_bool = mask_u8 > 0
+        col = np.array(COLORS.get(cid, COLORS[cid_fallback]), dtype=np.uint8)
+        vis[mask_bool] = (vis[mask_bool] * 0.52 + col * 0.48).astype(np.uint8)
+        cv2.polylines(vis, [pts_i32], True, COLORS.get(cid, COLORS[cid_fallback]), 2)
+        x1, y1 = int(np.min(pts_i32[:, 0])), int(np.min(pts_i32[:, 1]))
+        x2, y2 = int(np.max(pts_i32[:, 0])), int(np.max(pts_i32[:, 1]))
+        cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 230, 255), 2)
+        obj_infos.append({"src": "locked_label", "area_px": int(mask_bool.sum()), "dom_cc": 1.0, "riou": 1.0, "pts": len(poly_px)})
+    return obj_infos
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -275,6 +328,15 @@ def main(argv: list[str] | None = None) -> int:
     sam_model, used_sam = load_sam(args.sam_model)
     val_targets = parse_val_per_class(args.val_per_class)
     roi_xyxy = tuple(int(v.strip()) for v in args.roi.split(","))  # type: ignore[assignment]
+    locked_splits: dict[str, str] = {}
+    locked_labels: dict[str, Path] = {}
+    if args.lock_splits_from:
+        lock_dir = Path(args.lock_splits_from).expanduser().resolve()
+        if not lock_dir.is_dir():
+            print(f"[error] --lock-splits-from 디렉터리를 찾을 수 없습니다: {lock_dir}", file=sys.stderr)
+            return 2
+        locked_splits, locked_labels = load_locked_splits(lock_dir)
+    force_val_subs = [s for s in args.force_val if s]
 
     raw_tiles: list[tuple[np.ndarray, str]] = []
     mask_tiles: list[tuple[np.ndarray, str]] = []
@@ -311,65 +373,72 @@ def main(argv: list[str] | None = None) -> int:
         date_key = mf.parent.parent.name
         note_slug = slugify(str(meta.get("note", "")))
         ts = parse_capture_ts(meta, mf.parent.name)
-
-        prompt_items, p_notes = select_prompt_boxes(
-            img,
-            empty_bg,
-            meta,
-            min_diff_area=args.min_diff_area,
-            border_margin=args.border_margin,
-            roi_xyxy=roi_xyxy,
-        )
+        out_stem = f"{date_key}_{mf.parent.name}"
 
         lines: list[str] = []
         vis = img.copy()
         col = np.array(COLORS[cid], dtype=np.uint8)
         obj_infos: list[dict[str, Any]] = []
-        for pidx, (fg_box, center, src_kind) in enumerate(prompt_items):
-            res = sam_model.predict(
-                source=img,
-                bboxes=[fg_box],
-                points=[[[center[0], center[1]]]],
-                labels=[[1]],
-                verbose=False,
-            )
-            mk = None
-            if res and res[0].masks is not None and len(res[0].masks.data) > 0:
-                mk = res[0].masks.data[0].cpu().numpy()
-            else:
-                res2 = sam_model.predict(source=img, bboxes=[fg_box], verbose=False)
-                if res2 and res2[0].masks is not None and len(res2[0].masks.data) > 0:
-                    mk = res2[0].masks.data[0].cpu().numpy()
-            if mk is None:
-                mask_issues.append(f"{mf.parent.name}#obj{pidx}:sam_empty")
-                continue
-            if mk.shape != (h, w):
-                mk = cv2.resize(mk.astype(np.float32), (w, h), interpolation=cv2.INTER_NEAREST)
-            mask_cc, dom_cc = largest_component(mk > 0.5)
-            area_px = int(mask_cc.sum())
-            if area_px < 400:
-                mask_issues.append(f"{mf.parent.name}#obj{pidx}:tiny_mask({area_px})")
-                continue
-            poly_px, riou, status = mask_to_polygon_checked(mask_cc, min_raster_iou=args.min_raster_iou)
-            if poly_px is None:
-                poly_px, riou, status = mask_to_polygon_checked(mask_cc, min_raster_iou=0.92)
-            if poly_px is None:
-                mask_issues.append(f"{mf.parent.name}#obj{pidx}:poly_fail({status},{riou:.3f})")
-                continue
+        p_notes: list[str] = []
 
-            coords = [f"{max(0.0, min(1.0, float(px) / w)):.6f} {max(0.0, min(1.0, float(py) / h)):.6f}" for px, py in poly_px]
-            lines.append(f"{cid} " + " ".join(coords))
-            vis[mask_cc] = (vis[mask_cc] * 0.52 + col * 0.48).astype(np.uint8)
-            cv2.polylines(vis, [poly_px.astype(np.int32)], True, COLORS[cid], 2)
-            x1, y1, x2, y2 = [int(round(v)) for v in fg_box]
-            cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 230, 255), 2)
-            obj_infos.append({"src": src_kind, "area_px": area_px, "dom_cc": round(dom_cc, 4), "riou": round(riou, 4), "pts": len(poly_px)})
+        if args.reuse_locked_labels and out_stem in locked_labels:
+            lines = [ln.strip() for ln in locked_labels[out_stem].read_text(encoding="utf-8").splitlines() if ln.strip()]
+            obj_infos = render_yolo_lines_on_vis(vis, lines, cid)
+            p_notes.append("reused_locked_label")
+        else:
+            prompt_items, p_notes = select_prompt_boxes(
+                img,
+                empty_bg,
+                meta,
+                min_diff_area=args.min_diff_area,
+                border_margin=args.border_margin,
+                roi_xyxy=roi_xyxy,
+            )
+
+            for pidx, (fg_box, center, src_kind) in enumerate(prompt_items):
+                res = sam_model.predict(
+                    source=img,
+                    bboxes=[fg_box],
+                    points=[[[center[0], center[1]]]],
+                    labels=[[1]],
+                    verbose=False,
+                )
+                mk = None
+                if res and res[0].masks is not None and len(res[0].masks.data) > 0:
+                    mk = res[0].masks.data[0].cpu().numpy()
+                else:
+                    res2 = sam_model.predict(source=img, bboxes=[fg_box], verbose=False)
+                    if res2 and res2[0].masks is not None and len(res2[0].masks.data) > 0:
+                        mk = res2[0].masks.data[0].cpu().numpy()
+                if mk is None:
+                    mask_issues.append(f"{mf.parent.name}#obj{pidx}:sam_empty")
+                    continue
+                if mk.shape != (h, w):
+                    mk = cv2.resize(mk.astype(np.float32), (w, h), interpolation=cv2.INTER_NEAREST)
+                mask_cc, dom_cc = largest_component(mk > 0.5)
+                area_px = int(mask_cc.sum())
+                if area_px < 400:
+                    mask_issues.append(f"{mf.parent.name}#obj{pidx}:tiny_mask({area_px})")
+                    continue
+                poly_px, riou, status = mask_to_polygon_checked(mask_cc, min_raster_iou=args.min_raster_iou)
+                if poly_px is None:
+                    poly_px, riou, status = mask_to_polygon_checked(mask_cc, min_raster_iou=0.92)
+                if poly_px is None:
+                    mask_issues.append(f"{mf.parent.name}#obj{pidx}:poly_fail({status},{riou:.3f})")
+                    continue
+
+                coords = [f"{max(0.0, min(1.0, float(px) / w)):.6f} {max(0.0, min(1.0, float(py) / h)):.6f}" for px, py in poly_px]
+                lines.append(f"{cid} " + " ".join(coords))
+                vis[mask_cc] = (vis[mask_cc] * 0.52 + col * 0.48).astype(np.uint8)
+                cv2.polylines(vis, [poly_px.astype(np.int32)], True, COLORS[cid], 2)
+                x1, y1, x2, y2 = [int(round(v)) for v in fg_box]
+                cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 230, 255), 2)
+                obj_infos.append({"src": src_kind, "area_px": area_px, "dom_cc": round(dom_cc, 4), "riou": round(riou, 4), "pts": len(poly_px)})
 
         if not lines:
             skipped["no_valid_masks"] += 1
             continue
 
-        out_stem = f"{date_key}_{mf.parent.name}"
         records.append(
             {
                 "src": raw_path,
@@ -389,23 +458,33 @@ def main(argv: list[str] | None = None) -> int:
 
     assign_burst_groups(records, burst_gap_sec=args.burst_gap_sec)
 
-    # Group-level deterministic split targeting val_targets per class
+    # Group-level deterministic split targeting val_targets per class (honoring force-val and lock-splits-from)
     rng = random.Random(args.seed)
     assigned: dict[str, list[dict[str, Any]]] = {"train": [], "val": []}
-    for cid in sorted({r["cid"] for r in records}):
+    for r in records:
+        if any(sub in r["folder"] or sub in r["stem"] for sub in force_val_subs):
+            r["split"] = "val"
+            r["prompt_notes"].append("forced_val")
+            assigned["val"].append(r)
+        elif r["stem"] in locked_splits:
+            sp = locked_splits[r["stem"]]
+            r["split"] = sp
+            r["prompt_notes"].append(f"locked_{sp}")
+            assigned[sp].append(r)
+
+    unassigned = [r for r in records if "split" not in r]
+    for cid in sorted({r["cid"] for r in unassigned}):
         gmap: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for r in records:
+        for r in unassigned:
             if r["cid"] == cid:
                 gmap[r["group"]].append(r)
         gkeys = sorted(gmap.keys())
         rng.shuffle(gkeys)
-        # Prefer spreading val across distinct bursts, keeping total images near val_targets[cid]
         target_v = val_targets.get(cid, 2)
-        val_imgs = 0
-        # Sort smallest-first after shuffle only to prevent one huge burst swallowing train
+        val_imgs = sum(1 for r in assigned["val"] if r["cid"] == cid)
+        total_c = sum(1 for r in records if r["cid"] == cid)
         for gk in gkeys:
             gsize = len(gmap[gk])
-            total_c = sum(len(v) for v in gmap.values())
             if val_imgs < target_v and (val_imgs + gsize) <= max(target_v, total_c // 2) and (total_c - val_imgs - gsize) >= 2:
                 for r in gmap[gk]:
                     r["split"] = "val"

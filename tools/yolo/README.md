@@ -68,18 +68,27 @@ PY=/home/umm/.venvs/final-project-yolo/bin/python
 ```bash
 "$PY" tools/yolo/prepare_field_captures.py \
   --input ./datasets/field_captures \
-  --output ./datasets/field_3class_v2 \
+  --output ./datasets/field_3class_v3 \
   --empty-bg ./datasets/field_captures/<date>/<empty_frame>/raw_color.png \
-  --roi 160,0,1200,680 --burst-gap-sec 3.0 --val-per-class 2,2,3
+  --roi 160,0,1200,680 --burst-gap-sec 3.0 --val-per-class 3,2,3 \
+  --lock-splits-from ./datasets/field_3class_v2 --reuse-locked-labels \
+  --force-val <pose_holdout_folder_substr>
 
-# 검수 완료된 field_train + 실제 빈 작업대 Copy-Paste + 1단계 리플레이 병합
+# 검수 완료된 field_train + 양방향 노출 빈 작업대 Copy-Paste + 1단계 리플레이 병합
 "$PY" tools/yolo/build_field_mix.py \
-  --field-dir ./datasets/field_3class_v2 \
+  --field-dir ./datasets/field_3class_v3 \
   --empty-bg ./datasets/field_captures/<date>/<empty_frame>/raw_color.png \
   --stage1-dir ./datasets/waste_3class_seg_v1 \
-  --output ./datasets/waste_3class_field_ft_v2 \
-  --field-repeat 3 --empty-repeat 6 --paste-count 120 --replay-train 480 --replay-val 120
+  --output ./datasets/waste_3class_field_ft_v4 \
+  --field-repeat 4 --empty-repeat 10 --paste-count 160 \
+  --replay-train 650 --replay-val 150 --weights 0.35,0.28,0.37 --seed 42
 ```
+
+- `--lock-splits-from`: 이전 `field_3class_*`의 `train`/`val` 분할을 잠가 비교 기준을 고정합니다.
+- `--reuse-locked-labels`: 잠긴 기존 라벨 `.txt`(수동 정제본 포함)를 재사용하고 검수 시트에는 그대로 오버레이합니다.
+- `--force-val`: 폴더명·스템 부분 문자열이 일치하는 신규 캡처를 `val`에 고정 배정합니다.
+- `diff_fg_boxes`는 ROI 중앙값 차분이 `18`을 초과하면(조명·노출 급변) 이전 빈 작업대 차분을 건너뛰고 `meta.json` 박스로 폴백합니다.
+- `build_field_mix.py`는 밝기 공변량 방지를 위해 현장 반복본·빈 작업대(`--empty-repeat 10`)·`wb_paste` 캔버스에 어두움/밝음 양방향 노출 증강과 도너-캔버스 밝기 정합을 적용합니다.
 
 (향후 `home` PC 복귀 시 `convert_aihub_seg.py --schema 3class`로 AI-Hub `71362`도 3클래스 스키마로 바로 변환해 병합할 수 있습니다.)
 

@@ -46,9 +46,7 @@ def link_or_copy(src: Path, dst: Path, mode: str = "hardlink") -> None:
         shutil.copy2(src, dst)
 
 
-def jitter_image(img: np.ndarray, rng: random.Random, gain_lo: float = 0.88, gain_hi: float = 1.12) -> np.ndarray:
-    gain = rng.uniform(gain_lo, gain_hi)
-    bias = rng.uniform(-10.0, 10.0)
+def apply_gain_bias_wb(img: np.ndarray, gain: float, bias: float, rng: random.Random) -> np.ndarray:
     out = img.astype(np.float32) * gain + bias
     # Subtle white-balance channel drift
     wb = np.array([rng.uniform(0.96, 1.04), rng.uniform(0.98, 1.02), rng.uniform(0.96, 1.04)], dtype=np.float32)
@@ -56,9 +54,56 @@ def jitter_image(img: np.ndarray, rng: random.Random, gain_lo: float = 0.88, gai
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def jitter_image(img: np.ndarray, rng: random.Random, gain_lo: float = 0.88, gain_hi: float = 1.12) -> np.ndarray:
+    gain = rng.uniform(gain_lo, gain_hi)
+    bias = rng.uniform(-10.0, 10.0)
+    return apply_gain_bias_wb(img, gain, bias, rng)
+
+
+def roi_median_gray(img: np.ndarray, roi_xyxy: tuple[int, int, int, int] = (160, 0, 1200, 680)) -> float:
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = max(0, roi_xyxy[0]), max(0, roi_xyxy[1]), min(w, roi_xyxy[2]), min(h, roi_xyxy[3])
+    crop = img[y1:y2, x1:x2] if (x2 > x1 and y2 > y1) else img
+    return float(np.median(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)))
+
+
+def exposure_jitter_for_field(img: np.ndarray, rng: random.Random, repeat_idx: int, total_repeats: int) -> np.ndarray:
+    """Bidirectional exposure augmentation to break dark (Dec-26) vs bright (Dec-28) confounders."""
+    if repeat_idx <= 0:
+        return img.copy()
+    p50 = float(np.median(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)))
+    if p50 < 135.0:
+        if repeat_idx == 1:
+            gain = rng.uniform(1.30, 1.58)
+            bias = rng.uniform(-5.0, 8.0)
+        else:
+            gain = rng.uniform(0.85, 1.45)
+            bias = rng.uniform(-8.0, 8.0)
+    else:
+        if repeat_idx == 1:
+            gain = rng.uniform(0.62, 0.78)
+            bias = rng.uniform(-6.0, 4.0)
+        else:
+            gain = rng.uniform(0.70, 1.12)
+            bias = rng.uniform(-6.0, 6.0)
+    return apply_gain_bias_wb(img, gain, bias, rng)
+
+
 def extract_field_cutouts(field_dir: Path, rng: random.Random) -> dict[int, list[dict[str, Any]]]:
-    """Extract clean object cutouts strictly from field_dir/train."""
-    return extract_cutouts_from_train("field", field_dir, {0, 1, 2}, max_per_class=200, rng=rng, erode_px=1)
+    """Extract clean object cutouts strictly from field_dir/train with source ROI brightness metadata."""
+    pools = extract_cutouts_from_train("field", field_dir, {0, 1, 2}, max_per_class=200, rng=rng, erode_px=1)
+    src_p50_map: dict[str, float] = {}
+    img_dir = field_dir / "train" / "images"
+    for p in sorted(img_dir.iterdir()):
+        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
+            continue
+        im = cv2.imread(str(p))
+        if im is not None:
+            src_p50_map[p.name] = roi_median_gray(im)
+    for items in pools.values():
+        for d in items:
+            d["src_p50"] = src_p50_map.get(d["src"], 128.0)
+    return pools
 
 
 def source_tag_from_name(name: str) -> str:
@@ -122,7 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--stage1-dir", default="datasets/waste_3class_seg_v1")
     p.add_argument("--output", default="datasets/waste_3class_field_ft_v2")
     p.add_argument("--field-repeat", type=int, default=3)
-    p.add_argument("--empty-repeat", type=int, default=6)
+    p.add_argument("--empty-repeat", type=int, default=10)
     p.add_argument("--paste-count", type=int, default=120)
     p.add_argument("--replay-train", type=int, default=480)
     p.add_argument("--replay-val", type=int, default=120)
@@ -185,16 +230,21 @@ def main(argv: list[str] | None = None) -> int:
                 link_or_copy(p, tr_img / f"{dst_stem}{p.suffix}", "hardlink")
             else:
                 img = cv2.imread(str(p))
-                aug = jitter_image(img, rng, 0.92, 1.08)
+                aug = exposure_jitter_for_field(img, rng, r, args.field_repeat)
                 cv2.imwrite(str(tr_img / f"{dst_stem}.jpg"), aug, [cv2.IMWRITE_JPEG_QUALITY, 94])
             link_or_copy(lp, tr_lbl / f"{dst_stem}.txt", "copy")
             field_train_written += 1
 
-    # 3) Empty workbench negative background x empty_repeat (jittered)
+    # 3) Empty workbench negative background x empty_repeat spanning dark [0.82, 1.18] and bright [1.22, 1.60]
     empty_written = 0
     for r in range(args.empty_repeat):
         dst_stem = f"emptybg__wb_r{r}"
-        aug = empty_bgr.copy() if r == 0 else jitter_image(empty_bgr, rng, 0.88, 1.12)
+        if r == 0:
+            aug = empty_bgr.copy()
+        elif r % 2 == 1:
+            aug = apply_gain_bias_wb(empty_bgr, rng.uniform(1.22, 1.60), rng.uniform(-6.0, 8.0), rng)
+        else:
+            aug = apply_gain_bias_wb(empty_bgr, rng.uniform(0.82, 1.18), rng.uniform(-8.0, 6.0), rng)
         cv2.imwrite(str(tr_img / f"{dst_stem}.jpg"), aug, [cv2.IMWRITE_JPEG_QUALITY, 94])
         (tr_lbl / f"{dst_stem}.txt").write_text("", encoding="utf-8")
         empty_written += 1
@@ -212,10 +262,17 @@ def main(argv: list[str] | None = None) -> int:
     paste_written = 0
     paste_cls_inst: Counter[str] = Counter()
     paste_src_inst: Counter[str] = Counter()
+    paste_exp_counts: Counter[str] = Counter()
     qc_tiles: list[tuple[np.ndarray, str]] = []
 
     for i in range(args.paste_count):
-        canvas = jitter_image(empty_bgr, rng, 0.88, 1.12)
+        if i % 2 == 0:
+            canvas = apply_gain_bias_wb(empty_bgr, rng.uniform(0.82, 1.18), rng.uniform(-8.0, 6.0), rng)
+            exp_bucket = "dark"
+        else:
+            canvas = apply_gain_bias_wb(empty_bgr, rng.uniform(1.22, 1.58), rng.uniform(-5.0, 8.0), rng)
+            exp_bucket = "bright"
+        canvas_p50 = roi_median_gray(canvas)
         n_objs = rng.choices([1, 2, 3], weights=[0.25, 0.45, 0.30], k=1)[0]
         placed_boxes: list[list[float]] = []
         yolo_lines: list[str] = []
@@ -253,7 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                 roi_sh = canvas[sy : sy + oh, sx : sx + ow].astype(np.float32)
                 canvas[sy : sy + oh, sx : sx + ow] = np.clip(roi_sh * (1.0 - sh_mask[:, :, None]), 0, 255).astype(np.uint8)
 
-                obj_mod = np.clip(obj_bgr.astype(np.float32) * rng.uniform(0.90, 1.10) + rng.uniform(-6, 6), 0, 255)
+                donor_p50 = float(donor.get("src_p50", 128.0))
+                exp_scale = float(np.clip(canvas_p50 / max(40.0, donor_p50), 0.70, 1.45)) * rng.uniform(0.92, 1.08)
+                obj_mod = np.clip(obj_bgr.astype(np.float32) * exp_scale + rng.uniform(-6, 6), 0, 255)
                 alpha = cv2.GaussianBlur((obj_mask > 0).astype(np.float32), (3, 3), 0.7)[:, :, None]
                 roi = canvas[y0 : y0 + oh, x0 : x0 + ow].astype(np.float32)
                 canvas[y0 : y0 + oh, x0 : x0 + ow] = np.clip(obj_mod * alpha + roi * (1.0 - alpha), 0, 255).astype(np.uint8)
@@ -276,11 +335,12 @@ def main(argv: list[str] | None = None) -> int:
         cv2.imwrite(str(tr_img / f"{dst_stem}.jpg"), canvas, [cv2.IMWRITE_JPEG_QUALITY, 92])
         (tr_lbl / f"{dst_stem}.txt").write_text("\n".join(yolo_lines) + "\n", encoding="utf-8")
         paste_written += 1
+        paste_exp_counts[exp_bucket] += 1
         if len(qc_tiles) < 20 and i % max(1, args.paste_count // 20) == 0:
             vis = canvas.copy()
             for cid, poly in vis_polys:
                 cv2.polylines(vis, [poly.astype(np.int32)], True, CLASS_COLORS_BGR[cid], 3)
-            qc_tiles.append((vis, f"#{i:03d} {len(vis_polys)}obj"))
+            qc_tiles.append((vis, f"#{i:03d} {exp_bucket[0].upper()} {len(vis_polys)}obj"))
 
     make_contact_sheet(qc_tiles, out_dir / "qc_field_paste.jpg", cols=5, tile_w=320, tile_h=200)
 
@@ -344,6 +404,7 @@ def main(argv: list[str] | None = None) -> int:
         "paste_donor_pools": donor_stats,
         "paste_class_instances": dict(sorted(paste_cls_inst.items())),
         "paste_source_instances": dict(sorted(paste_src_inst.items())),
+        "paste_exposure_buckets": dict(sorted(paste_exp_counts.items())),
         "field_val_train_sha_overlap": leak,
         "seed": args.seed,
     }

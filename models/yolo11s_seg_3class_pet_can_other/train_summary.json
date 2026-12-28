@@ -1,18 +1,18 @@
 {
-  "completed_at_utc": "2026-12-26T08:45:41.506493+00:00",
+  "completed_at_utc": "2026-12-28T12:01:12.307208+00:00",
   "task": "segment",
   "detected_label_format": "segment",
-  "model": "models/yolo11s_seg_3class_pet_can_other/best.pt",
+  "model": "runs/waste_3class_seg_v1/weights/best.pt",
   "smoke_test": false,
-  "data_yaml": "/home/umm/orca-workspace/projects/final-project/datasets/waste_3class_field_ft_v2/data.yaml",
-  "resolved_data_yaml": "/home/umm/orca-workspace/projects/final-project/runs/.waste_3class_seg_field_v2.data.resolved.yaml",
-  "resolved_dataset_root": "/home/umm/orca-workspace/projects/final-project/datasets/waste_3class_field_ft_v2",
-  "save_dir": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v2",
-  "best_pt": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v2/weights/best.pt",
-  "last_pt": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v2/weights/last.pt",
-  "onnx_path": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v2/weights/best.onnx",
+  "data_yaml": "/home/umm/orca-workspace/projects/final-project/datasets/waste_3class_field_ft_v4/data.yaml",
+  "resolved_data_yaml": "/home/umm/orca-workspace/projects/final-project/runs/.waste_3class_seg_field_v4.data.resolved.yaml",
+  "resolved_dataset_root": "/home/umm/orca-workspace/projects/final-project/datasets/waste_3class_field_ft_v4",
+  "save_dir": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v4",
+  "best_pt": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v4/weights/best.pt",
+  "last_pt": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v4/weights/last.pt",
+  "onnx_path": "/home/umm/orca-workspace/projects/final-project/runs/waste_3class_seg_field_v4/weights/best.onnx",
   "hyperparameters": {
-    "data": "/home/umm/orca-workspace/projects/final-project/runs/.waste_3class_seg_field_v2.data.resolved.yaml",
+    "data": "/home/umm/orca-workspace/projects/final-project/runs/.waste_3class_seg_field_v4.data.resolved.yaml",
     "epochs": 15,
     "imgsz": 640,
     "batch": 12,
@@ -29,7 +29,7 @@
     "flipud": 0.5,
     "hsv_h": 0.015,
     "hsv_s": 0.35,
-    "hsv_v": 0.3,
+    "hsv_v": 0.35,
     "scale": 0.25,
     "mosaic": 0.3,
     "close_mosaic": 5,
@@ -37,7 +37,7 @@
     "erasing": 0.0,
     "mixup": 0.0,
     "project": "/home/umm/orca-workspace/projects/final-project/runs",
-    "name": "waste_3class_seg_field_v2",
+    "name": "waste_3class_seg_field_v4",
     "exist_ok": false,
     "lr0": 0.0001
   },
@@ -63,48 +63,48 @@
   },
   "metrics_val": {
     "box": {
-      "precision": 0.8043222289793476,
-      "recall": 0.793004672285151,
-      "mAP50": 0.8392526562600603,
-      "mAP50_95": 0.7624448410827642,
+      "precision": 0.8532922937651685,
+      "recall": 0.7797114699142496,
+      "mAP50": 0.8160450634259339,
+      "mAP50_95": 0.7501042256196097,
       "per_class": {
         "pet": {
-          "precision": 0.9313343051069208,
-          "recall": 0.9419252990054886,
-          "AP50": 0.9762420061819022
+          "precision": 0.9805733049102358,
+          "recall": 0.9090909090909091,
+          "AP50": 0.9514466639056653
         },
         "can": {
-          "precision": 0.8107523928044894,
-          "recall": 0.9069767441860465,
-          "AP50": 0.9292875831657926
+          "precision": 0.9494572956268776,
+          "recall": 0.909025949027672,
+          "AP50": 0.9644987382541602
         },
         "other": {
-          "precision": 0.6708799890266325,
-          "recall": 0.530111973663918,
-          "AP50": 0.6122283794324865
+          "precision": 0.6298462807583921,
+          "recall": 0.5210175516241675,
+          "AP50": 0.5321897881179761
         }
       }
     },
     "seg": {
-      "precision": 0.8043222289793476,
-      "recall": 0.793004672285151,
-      "mAP50": 0.844710730218225,
-      "mAP50_95": 0.7565611466109744,
+      "precision": 0.8532922937651685,
+      "recall": 0.7797114699142496,
+      "mAP50": 0.8128751107367848,
+      "mAP50_95": 0.7222826689932574,
       "per_class": {
         "pet": {
-          "precision": 0.9313343051069208,
-          "recall": 0.9419252990054886,
-          "AP50": 0.9762420061819022
+          "precision": 0.9805733049102358,
+          "recall": 0.9090909090909091,
+          "AP50": 0.9514466639056653
         },
         "can": {
-          "precision": 0.8107523928044894,
-          "recall": 0.9069767441860465,
-          "AP50": 0.930948463539544
+          "precision": 0.9494572956268776,
+          "recall": 0.909025949027672,
+          "AP50": 0.9644987382541602
         },
         "other": {
-          "precision": 0.6708799890266325,
-          "recall": 0.530111973663918,
-          "AP50": 0.6269417209332285
+          "precision": 0.6298462807583921,
+          "recall": 0.5210175516241675,
+          "AP50": 0.5226799300505288
         }
       }
     }
