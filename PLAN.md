@@ -33,6 +33,7 @@
   - RH-P12-RN(A) 능동 릴리즈(제어기 상주 DRL 위상·방향 동기 1회 개방)
   - D455F 이진 보상(`IN`/`MISS`) 기반 소표본(`10–30`회) 전역 1–2축 명령 편향 적응(정책 가중치 동결)
   - 미인식(OOD) 물체 투입 시 투척 보류 시연
+  - `YOLO11s-seg` 원해상도 `mask_full` 기반 단축 파지 정렬·형상 사전 단서와 **RH-P12-RN(A) 탁상 능동 촉진(쪼물딱: 2단 가압 눌림 `c` + 능동 후퇴·동일 방향 재접촉 복원 `ρ`) + `10 mm` 저고도 무재명령 리프트 + `VERIFY` 전후 토크 차분**을 결합한 계측 장비 없는 물성 인지 및 원형별 파지·투척 적응
 - **제외 범위:**
   - 외부 런타임 카메라, 적외선 센서, 물리 분리·림 교차 외부 계측 장치
   - 실기 로그로부터 연속 물리량(항력, 슬립, 분리 시각)을 역추정하는 Real-to-Sim SysID
@@ -40,6 +41,8 @@
   - `speedl`/`servol` PC 실시간 스트리밍 기반 투척
   - 일반쓰레기(`general`)의 미인식 기본 분류 처리
   - 입구 림 걸림·튕김 위험이 높은 장신 500 mL PET 병(높이 약 `210 mm`)의 기본 시편 사용
+  - 투척 불가 초고항력·비정형 품목(비닐봉투, 펼쳐진 평면 종이 등)의 기본 투척 시편 사용
+  - `1.5 L`급 대형 병(RH-P12 행정 `106 mm` 여유 부족) 및 액체 잔류·젖은 시편의 투척 실행(과중량 `HOLD` 음성 대조군으로만 사용)
 
 ### 1.1 장비·대상물 및 기준 실측값
 
@@ -52,7 +55,7 @@
 | 개발 PC | `legionpc` (RTX 5070 Ti): YOLO11s-seg 학습·추론 및 MuJoCo(MJX/JAX) 병렬 학습·평가 | 사양 |
 | 쓰레기통 | 오픈형 얇은 플라스틱 정사각형 통 3개. **내경 `250 × 250 mm`, 높이 `380 mm`**(내측 반폭 `125 mm`, 벽 두께 무시 가능). 내부 무광·밝은 단색 라이너 및 바닥 완충 패드 권장 | 치수 확정(라이너 권장) |
 | 마커 | **AprilTag `36h11`, `200 × 200 mm` 인쇄 카드**(내부 8×8 검은 사각형 `160 mm` + 사방 `20 mm` 흰색 여백). ID `0`=`plastic`, `1`=`can`, `2`=`general`. 통 전면 가로 중앙, 카드 상단 림 아래 `20 mm` → **마커 중심 림 아래 `120 mm`, 입구 중심까지 수평 오프셋 `125 mm`**(15° 상향 웨지는 별도 6자유도 파일) | 초기 설계값 |
-| 대표 시편(3종) | 최대 길이 `≤ 80–100 mm`, 폭 `50–70 mm`, 질량 `10–30 g`, 최대 압력항력 계수 `k_max = 0.5 ρ C_d A_max / m ≤ 0.30 /m`를 만족하는 경량 소형품(`10 g` 미만 초경량·고면적 품목 제외). 시편·목표 쌍별 최소/최대 투영면적 자세 편차 `≤ 15 mm` 여부를 시뮬레이션에서 확인: `plastic`(200–300 mL 미니 PET 또는 작은 컵), `can`(190–250 mL 미니 알루미늄 캔), `general`(구긴 종이·폐스펀지) | 권장 기준 |
+| 대표 시편(3종) | 최대 길이 `≤ 80–100 mm`, 폭 `50–70 mm`, 질량 `10–30 g`, 최대 압력항력 계수 `k_max = 0.5 ρ C_d A_max / m ≤ 0.30 /m`를 만족하는 경량 소형품(`10 g` 미만 초경량·고면적 품목 제외). 시편·목표 쌍별 최소/최대 투영면적 자세 편차 `≤ 15 mm` 여부를 시뮬레이션에서 확인: `plastic`(200–300 mL 미니 PET 또는 작은 컵), `can`(190–250 mL 미니 알루미늄 캔), `general`(구긴 종이·폐스펀지). 확장 물성 인지 검증 키트(투척 12종 + 과중량 `HOLD` 대조군 2종, `≤ 106 mm` 행정 안전): 정상·찌그러진 `250 mL` 캔, 두꺼운/얇은 `500 mL` PET(밀봉·캡 제거·압착), 허리 있는 비대칭 `500–600 mL` PET, 구긴 종이공(`6–10 cm`), 건조 스펀지, 빈 종이컵/소형 접힌 상자(`10 cm`); 물 `30–100 mL` 잔류 PET/컵·젖은 스펀지는 `HOLD` 음성 대조군으로 분리 | 권장 기준 |
 
 ## 2. 연속 작업공간 · 2차 압력항력 기준해 · MuJoCo(MJX) 잔차 RL
 
@@ -110,6 +113,7 @@
   - 목표 입구 상대 좌표 `g_hat − p_r,hat`·입구 법선/x축, 나머지 2통 상대 좌표(ID 순), 관측 공분산·경과시간
   - YOLO11s-seg 3클래스 one-hot, 원해상도 마스크 면적 비·가로세로 폭·유효 비트
   - RH-P12 실측 파지 폭, 닫힘 후 고정 창 전류 중앙값·산포·유효 비트
+  - (확장) `mask_full` 단축 폭·`solidity`·주름·캡 힌트 및 능동 촉진 지표(`w_1, c, ρ`, 유효 비트)는 `feature_schema` 버전을 분리해 확장한다
   - E0509 6축 `sin q, cos q`, 관절 분기·회전수(유효 시 `qdot`)
   - ODE 기준해 `(v₀, θ₀, sin φ₀, cos φ₀, L₀)`, 계획 이탈점/방향, 축별 한계 사용률, 실행 경로 ID
 - **행동 잔차 `a_res = (Δv, Δθ, Δφ, Δt_lead)`:** `u = tanh(f(s))` 스케일 후 실행 가능 스플라인 집합으로 공동 사영한다.
@@ -133,6 +137,7 @@
   - `20`회: 기준 `6` / 탐색 `8` / 동결 확인 `6`
   - `30`회: 기준 `6` / 탐색 `15` / 동결 확인 `9`
   - `IN = 1`, `MISS = 0`, 확정 목표 `WRONG_BIN = 0`(별도 집계). `UNKNOWN`은 예산에 포함하되 우도 갱신에서 제외한다(초기 `5`회 중 `≥ 2`회 `UNKNOWN`이면 시야·정렬 복구 우선). 채택 기준(예: `P(개선 > 0.03) > 0.8` 및 확인군 반전 없음) 미달 시 `b = 0` 유지.
+- 물성 원형 확장 시 소표본(`10–30` 또는 `30–45`회) 과적합을 막기 위해 연속 회귀 대신 **원형 규칙표 + `[k_lo, k_hi]` 착지 가능성 게이트(퍼짐이 입구 `250 mm`의 `80%` 초과 시 `HOLD`) + `u_class[i]` 원형별 이진 편향 공유**를 기본으로 한다.
 
 ## 3. 시스템 구조
 
@@ -198,6 +203,34 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
   - `MISS`: 세 통 모두 검증 가능한 가시 범위에서 신규 잔류 없음
   - `UNKNOWN`: 복수 통 변화, 1회 관측, 가림/사각, 정렬 불일치, 지도 불일치(자동 성공·자동 재투척·우도 갱신 금지)
 
+### 4.5 비전 사전 촉진 · 그리퍼 능동 촉진(쪼물딱) · 물성 원형 판정
+
+1. **비전 사전 촉진 (`sort_perception/core/mask_geometry.py`):**
+   - `vision_worker`가 산출하는 원해상도 `mask_full`에서 스칼라 필드만 추출해 평가 출력에 추가한다(기존 `HOLD` 계약 불변).
+   - 파지점·방향 선정: `solidity < 0.85`(오목·압착·구긴 물체)는 Distance Transform medial axis 피크와 최소 폭 waist 교차 검증을 사용하고, `solidity ≥ 0.85`는 PCA 장축과 단면 폭 프로파일 `w(s)` 양단 비대칭으로 `J6 = ±90°`(굵은 끝 전방)를 자동 결정한다. 컵 테두리·병목·상자 모서리는 회피하고, 고정 `home_ori` yaw 대신 단축 정렬로 파지한다.
+   - 외형 사전 단서: `solidity`, 침식(eroded) 내부 주름 밀도, `A_proj`, 캡 끝단 불투명 blob 힌트(밀봉/개방 교차 확인용). `Δw = w_vis − w_1`은 접촉 현·링크 `z(p)` 오차가 섞이므로 물성 지표가 아니라 **투명 PET 라벨-only 마스크 감지 게이트**(`w_1 > w_vis + 10 mm` → `w_vis_valid=False`, 촉각 단독 폴백)로만 쓴다(`bg_cache` 및 `Min-Z 520 mm` 미만 `View 2` 깊이 유효율 게이트는 배제).
+
+2. **탁상 능동 촉진(쪼물딱, `sort_motion` `render_palpate_drl`):**
+   - RH-P12 Mode 5 전류는 상한이므로 물체에 막히면 정지 전류가 지령 상한으로 수렴한다. 물성은 **눌림 `c = w_1 − w_2`**과 **능동 후퇴 후 동일 전류·동일 닫힘 방향 재접촉 복원 `ρ = (w_3 − w_2) / (w_1 − w_2)`**(`c ≥ δ`일 때만 정의, 미만이면 `RIGID / ρ = NaN`)으로 판정한다.
+   - `1181:1` 감속기 비역구동성 때문에 전류만 낮추는 방식은 배제한다. 단일 DRL에서 기존 `I_1` 파지(`w_1`) 재사용 → `I_2`(`I_1 + 25 mA`, 초기 상한 `150 mA` 후보) + 변위 하드 상한 `p_cap` 1회 가압(`p_2, cur_2`) → 탁상 지지 상태에서 `p_1` 기준 백래시+반복오차 이상 능동 후퇴(`FC16`) → 동일 속도·방향·`I_1` 재접촉(`p_3`) → 최종 유지 전류 및 **원래 `Profile_Velocity` 복구 확인**(`FC16` 개방 프레임 저속 복사 방지) → 레지스터 `17–23` 압축 반환 순으로 수행한다.
+   - 선행 실측(`TBD(실측)`): 10구간 양방향 `w(p)`·손끝 높이 `z(p)` 보정(실측 전 mm 환산 및 `grasp_z` 하한 간극 `−4.9 mm` 위험 진입 금지), 빈손 냉·온간 기동전류 `I_empty(p, v, dir, T)` P99, `flange_serial_read` `timeout`×선대기 100회 지연 벤치 및 `Tick mod 32768` 정정, `GRASP_TARGET_PULSE`/`pulse_ok` 창 재설정.
+
+3. **저고도 리프트 · 질량 차분 · 6종 원형 판정 (`sort_task/core/palpation.py`):**
+   - 탁상 촉진 통과 후 **`10 mm` 저고도 무재명령 리프트**로 `Δp_lift` 미끄럼을 확인한다(`485 mm` 선리프트·`680` 재닫힘 배제).
+   - 빈 밀봉 PET와 액체 잔류 PET 축퇴는 파지 전·후 고정 방문하는 `VERIFY` 자세에서 추가 동작 0회 **`get_joint_torque` 차분**으로 보완한다(`GF02100300` DRCF v2 지원·MDM은 `TBD(실측)`).
+
+| 대상 원형 | 비전 사전 | 눌림 `c` | 복원 `ρ` | 판별 및 후속 처리 |
+|---|---|---|---|---|
+| 두꺼운 rigid PET / 정상 캔 | `pet`/`can`, `solidity` 높음 | `< δ` | `NaN` | `RIGID`. 액체 잔류와 축퇴 → `VERIFY` 토크 차분 검사 |
+| 밀봉 얇은 PET | `pet`, 캡 끝단 불투명 blob | 중간 | `≥ 0.7` | 공기 스프링(초기 유연 후 경화, 복원). 캡 blob × `ρ` 교차 확인 |
+| 캡 제거 얇은 PET | `pet`, 캡 blob 없음 | 큼(좌굴) | `< 0.4` | 소성 찌그러짐 잔류. 저전류 유지 + `HOLD` 또는 완만 투척 |
+| 압착 PET | `pet`, `solidity < 0.85` | 작음–중간 | 중간 | 얇은 축이 `680` 이하로 갈 수 있어 목표 펄스·`w(p)` 확장 필요 |
+| 구긴 종이공 | `other`, 무광·주름 | 중간 | `< 0.4` | 소성 위주. 원형 `[k_lo, k_hi]` 착지 퍼짐 검사 후 투척/보류 |
+| 스펀지/폼 | `other`, 직육면체·무광 | 매우 큼 | `≥ 0.85` | 선형·즉시 복원. 최소 유지전류 + 변위 상한 |
+
+   - 위 문턱 `δ`·`c`·`ρ`는 모두 `TBD(실측)`이다. 폴백 규칙: DRL `status ≠ 250` → 클래스 기본값 / `p_2` 포화 → 미접촉 재파지 또는 `HOLD` / `w_3 > w_1 + δ` → 손 안 회전·미끄럼 / `cur_2 < 0.8·I_2` → 미정착 / 캡 blob × `ρ` 불일치 → `AMBIGUOUS` / 토크 차분 초과 또는 `[k_lo, k_hi]` 퍼짐 > 입구 `80%` → `HOLD`.
+   - 대시보드 물성 카드(`_emit_event("PALPATE", card=...)`): 마스크 단축선·캡 썸네일, **`w–I` 히스테리시스 삼각형** `(I_1, w_1) → (I_2, w_2) → (I_1, w_3)`, `c`·`ρ`·질량 차분 막대, 판정 원형·선정 제어값 표시(무효 지표 회색).
+
 ## 5. 모션 · 능동 그리퍼 릴리즈 제어
 
 | 구간 | 제어 인터페이스 | 핵심 규칙 |
@@ -205,14 +238,14 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 | 스캔·대기·복귀·관측 | `/dsr01/motion/move_joint` | 자세·속도·완료 3조건 정착 확인(`STANDBY` 단독 신뢰 금지) |
 | 파지 접근·수직 인출 | `move_line` | 저속(`20–50 mm/s`), `Min-Z` 미만 구간은 계획 좌표·관절 피드백만 사용 |
 | 투척 스윙 | `move_spline_joint(sync_type=1)` | 준비–이탈–감속 단일 스윙. `time` 지정 시 `vel`/`acc` 무시되므로 실제 관절 경로·통과 특성 검증. 공존 실패 시 다음 시도부터 동일 DRL `amovesj` 별도 버전으로 전환 |
-| 능동 릴리즈 | 상주 DRL + RH-P12-RN(A) | Mode 5 전류 제한, 개방 목표값 DRL 메모리 사전 적재, 관절 위상·진행 방향 조건에서 1회만 개방(결과 불명 시 재발행 금지) |
+| 능동 릴리즈 | 상주 DRL + RH-P12-RN(A) | Mode 5 전류 제한, `FC16(275..283)` 단일 원자 개방(파지 전류와 개방 전류 분리, 스윙 전 선가압 제거), 촉진 후 원래 `Profile_Velocity` 복구 확인, 관절 위상·진행 방향 조건에서 1회만 개방(결과 불명 시 재발행 금지), 원형별 패드·물체 동기 영상으로 실제 `τ_g` 실측(탄성 팽창에 의한 접촉 연장 가능성 포함, 부호 가정 금지) |
 
-- `GRASP_VERIFY`: `50–80 mm` 리프트 뒤 파지 폭·전류·작업대 차분 일치 확인(미파지 시 1회 재시도 → `HOLD`).
+- `GRASP_VERIFY`: 탁상 촉진 후 **`10 mm` 저고도 무재명령 리프트(`Δp_lift`) + `50–80 mm` 리프트/작업대 차분 + `VERIFY` 전후 토크 차분** 확인(미파지 시 1회 재시도 → `HOLD`).
 - `speedl`/`servol` PC 스트리밍은 기본 투척 경로에서 배제한다.
 
 ## 6. 상태 머신 · 오류 복구 · 사이클 예산
 
-- **상태 흐름:** `IDLE → PRECHECK → SCAN_BINS → MAP_LOCKED → DETECT → PICK → GRASP_VERIFY → PLAN_THROW → THROW → VERIFY → PARK → IDLE` (`HOLD` 및 `ERROR` 종결 분리).
+- **상태 흐름:** `IDLE → PRECHECK → SCAN_BINS → MAP_LOCKED → DETECT → PICK → PALPATE → GRASP_VERIFY → PLAN_THROW → THROW → VERIFY → PARK → IDLE` (`HOLD` 및 `ERROR` 종결 분리).
 - **오류 처리:**
   - `MAP_INCOMPLETE` / `MAP_CONFLICT`: 빈손 1회 재탐색 후 `HOLD`(부분 지도 확정 금지).
   - `NO_FEASIBLE_PLAN`: 연속 작업공간 밖·IK/한계 불가 시 무투척 `HOLD`.
@@ -240,7 +273,7 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 
 ## 8. 기록 스키마 및 시연 구성
 
-- **실기 기록 `records/trials.jsonl`:** `boot_epoch`, `round_id`, `throw_id`(선택), `target_id`, `map_revision`, `calibration_id`, `cal_sha256`, `route`, `trajectory_version`, `policy_hash`, `feature_schema`, `ode_version`, `dr_version`, `bias_version`, `split`, `layout_group`, `goal_pose`, `nominal`, `residual_raw`, `bias`, `applied_action`, `projection_error`, `lead_time_s`, `class_pred`, `class_conf`, `class_margin`, `ood_score`, `grasp_width_m`, `grasp_current`, `observed_id_mask`, `changed_id_mask`, `verdict_machine`, `unknown_reason`, `status`, `cycle_s`, `alarm_codes`, `missing_reason`. (실측 불가 `t_sep`·`t_rim_cross`·림 좌표·참 `k`는 실기 필수 필드에서 제외.)
+- **실기 기록 `records/trials.jsonl`:** `boot_epoch`, `round_id`, `throw_id`(선택), `target_id`, `map_revision`, `calibration_id`, `cal_sha256`, `route`, `trajectory_version`, `policy_hash`, `feature_schema`, `ode_version`, `dr_version`, `bias_version`, `split`, `layout_group`, `goal_pose`, `nominal`, `residual_raw`, `bias`, `applied_action`, `projection_error`, `lead_time_s`, `class_pred`, `class_conf`, `class_margin`, `ood_score`, `mask_yaw_rad`, `mask_solidity`, `w_vis_valid`, `palp_w1_m`, `palp_c_m`, `palp_rho`, `palp_archetype`, `palp_valid`, `verify_torque_diff_nm`, `grasp_width_m`, `grasp_current`, `observed_id_mask`, `changed_id_mask`, `verdict_machine`, `unknown_reason`, `status`, `cycle_s`, `alarm_codes`, `missing_reason`. (실측 불가 `t_sep`·`t_rim_cross`·림 좌표·참 `k`는 실기 필수 필드에서 제외.)
 - **시뮬레이션 기록 `records/sim_trials.jsonl`:** `pred_*`, `sim_*` 잠재 참값·세부 접촉·정착·보상 분리 저장.
 - **변경 기록 `records/param_changes.csv`:** 변경 시각, 키, 전/후 값, 근거, 승인자.
 - **라이브 시연 흐름 (`3–5 min`):**
