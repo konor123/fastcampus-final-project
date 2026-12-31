@@ -65,7 +65,6 @@ Phase 0 (계약 v0.2 · mock · 직결망)
 
 - [ ] `[OFF]` `flange_serial_read` `timeout(1/0.5/0.35/0.25 s)` × 선대기`(0/0.25 s)` × `100`회 지연 벤치(p50/p95/최대·CRC·freshness) 및 `284..291` 워드 순서·부호·`Tick mod 32768` 정정 — 산출물: `records/bench/modbus-latency.md` / PASS: 무오류 최소 조합 확정, 호스트 기한(`15 s`) 대비 촉진 사이클 예산 산출 (`PLAN.md` 4.5)
 - [ ] `[OFF]` RH-P12 전 행정 `10`구간 양방향 실측 `w(p)`·손끝 높이 `z(p)` 보정, `grasp_z` 하한(`135 mm` 명목 간극 `−4.9 mm` 포함 전 행정 간극 검증) 및 빈손 냉·온간 기동전류 `I_empty(p, v, dir, T)` P99 계측 — 산출물: `records/calib/gripper-wp-zp.json`, `records/bench/gripper-friction.md` / PASS: 방향별 `w(p)`·`z(p)` 보정표 동결, 테이블 간섭 `0`건 (`PLAN.md` 4.5)
-- [ ] `[OFF]` E0509 `GF02100300` DRCF v2 `get_joint_torque` 지원·단위 확인 및 `VERIFY` 고정 자세 전후 `0, 10, 30, 100, 300 g` 랜덤 순서 × `3`회 차분 MDM `10`분 시험 — 산출물: `records/bench/arm-mdm.md` / PASS: `3σ₀/|b|` 기반 최소 검출 질량 확정(`≥ 100 g` 과중량 경보 가용 여부 판정) (`PLAN.md` 4.5)
 
 ### Step 1 — 비전 사전 촉진 · 안전 보완 · 2점 강성
 
@@ -73,11 +72,11 @@ Phase 0 (계약 v0.2 · mock · 직결망)
 - [ ] `[ON]`/`[OFF]` `workflows.py`·`guards.py`·`drl.py` 안전 보완(`10 mm` 저고도 무재명령 리프트·`485 mm` 선리프트 제거, 촉진 후 `Profile_Velocity` 복구 확인, 실측 `w(p)` 기반 `GRASP_TARGET_PULSE`/`pulse_ok` 창 재설정, `FC16(275..283)` 부하 중 실기 검증) — 산출물: `src/sort_motion/`, `src/sort_task/`, `records/bench/fc16-loaded.md` / PASS: 부하 중 `FC16` 정상 개방·압착 이탈 `0`건, 저속 프로파일 복사 `0`건 (`PLAN.md` 4.5, 5)
 - [ ] `[ON]`/`[OFF]` 1차 2점 강성(`w_1, w_2`, 변위 하드 상한 `p_cap`) DRL·규칙표 구현 및 캔 반복 `3σ` 문턱 `δ` 실측 — 산출물: `render_palpate_drl`, `src/sort_task/sort_task/core/palpation.py` / PASS: `c < δ` 강체 판정 일관성 확인, 얇은 PET 좌굴 손상 `0`건 (`PLAN.md` 4.5)
 
-### Step 2 — 3점 히스테리시스 · 12+2 시편 키트 · 동기 `τ_g` · 대시보드
+### Step 2 — 3점 히스테리시스 · 12종 시편 키트 · 동기 `τ_g` · 대시보드
 
-- [ ] `[ON]`/`[OFF]` 2차 3점 히스테리시스(`w_1 → w_2 → 능동 후퇴 → 동일 I_1 재접촉 w_3`, 레지스터 `17–23` 압축 반환) 및 `6`종 원형 판정(`c, ρ`, 캡 blob 교차, `[k_lo, k_hi]` 착지 가능성 게이트, `VERIFY` 토크 차분 연동) 구현 — 산출물: `src/sort_task/sort_task/core/palpation.py`, `src/sort_motion/sort_motion/core/drl.py`, 단위 시험 / PASS: `6`종 축퇴 구분(두꺼운/밀봉 얇은/캡 제거 얇은/압착 PET · 구긴 종이공 · 스펀지), `0/0` 특이점·폴백 누락 `0`건 (`PLAN.md` 4.5)
-- [ ] `[OFF]` 투척 시편 `12`종(정상·찌그러진 `250 mL` 캔, 두꺼운/얇은 `500 mL` PET 밀봉·개봉·압착, 허리 있는 `500–600 mL` PET, 구긴 종이공 `2`종, 건조 스펀지, 빈 종이컵/접힌 `10 cm` 상자) + 과중량 `HOLD` 대조군 `2`종(물 잔류 PET/컵, 젖은 스펀지) 실기 수집, 패드·물체 동기 영상 원형별 `τ_g` 계측 및 `SPEC-410` `u_class[i]` 원형 편향 연동 — 산출물: `records/calib/palpation-kit.yaml`, `records/bench/palpation-tau-g.md` / PASS: 시편 ID 단위 holdout 평가, 과중량 대조군 `100%` `HOLD` (`PLAN.md` 1.1, 2.5, 4.5)
-- [ ] `[ON]` 대시보드 "로봇이 느낀 물성 카드"(`_emit_event("PALPATE", card=...)`, 마스크 단축선·캡 썸네일, `w–I` 히스테리시스 삼각형, `c`/`ρ`/질량 차분 막대, 판정 원형·선정 제어값) 연동 — 산출물: `tools/dashboard/static/{app.js,index.html,style.css}` / PASS: 무효 지표 회색 표시, 실시간 이벤트 렌더링 정상 (`PLAN.md` 4.5)
+- [ ] `[ON]`/`[OFF]` 2차 3점 히스테리시스(`w_1 → w_2 → 능동 후퇴 → 동일 I_1 재접촉 w_3`, 레지스터 `17–23` 압축 반환) 및 `6`종 원형 판정(`c, ρ`, 캡 blob 교차, `[k_lo, k_hi]` 착지 가능성 게이트) 구현 — 산출물: `src/sort_task/sort_task/core/palpation.py`, `src/sort_motion/sort_motion/core/drl.py`, 단위 시험 / PASS: `6`종 축퇴 구분(두꺼운/밀봉 얇은/캡 제거 얇은/압착 PET · 구긴 종이공 · 스펀지), `0/0` 특이점·폴백 누락 `0`건 (`PLAN.md` 4.5)
+- [ ] `[OFF]` 빈 용기·건조 투척 시편 `12`종(정상·찌그러진 `250 mL` 캔, 두꺼운/얇은 `500 mL` PET 밀봉·개봉·압착, 허리 있는 `500–600 mL` PET, 구긴 종이공 `2`종, 건조 스펀지, 빈 종이컵/접힌 `10 cm` 상자) 실기 수집, 패드·물체 동기 영상 원형별 `τ_g` 계측 및 `SPEC-410` `u_class[i]` 원형 편향 연동 — 산출물: `records/calib/palpation-kit.yaml`, `records/bench/palpation-tau-g.md` / PASS: 시편 ID 단위 holdout 평가 완료 (`PLAN.md` 1.1, 2.5, 4.5)
+- [ ] `[ON]` 대시보드 "로봇이 느낀 물성 카드"(`_emit_event("PALPATE", card=...)`, 마스크 단축선·캡 썸네일, `w–I` 히스테리시스 삼각형, `c`/`ρ` 막대, 판정 원형·선정 제어값) 연동 — 산출물: `tools/dashboard/static/{app.js,index.html,style.css}` / PASS: 무효 지표 회색 표시, 실시간 이벤트 렌더링 정상 (`PLAN.md` 4.5)
 
 ---
 
