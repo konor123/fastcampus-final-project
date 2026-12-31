@@ -1453,12 +1453,12 @@ elif ram0[0] != 1:
     else:
         wait(0.22)
 {pre_close_block}if ok:
-    if not write_current_checked({int(open_current_ma)}):
+    mid_ram = read_words(276, 6)
+    if mid_ram is None:
         ok = False
         status_code = 243
 if ok:
-    wait(0.22)
-    open_frame = make_pos_frame({int(open_pulse)})
+    open_frame = make_atomic_open_frame({int(open_current_ma)}, mid_ram, {int(open_pulse)})
     fired = 0
     set_output_register_int(15, 10)
     amovej(posj({pos_str}), vel=[{vel_str}], acc=[{acc_str}])

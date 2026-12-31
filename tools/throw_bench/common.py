@@ -147,6 +147,15 @@ def make_pos_frame(pos):
 
 def word_bytes(v):
     return [(v >> 8) & 255, v & 255]
+
+def make_atomic_open_frame(cur, mid, pos):
+    lo = pos & 65535
+    hi = (pos >> 16) & 65535
+    words9 = [cur & 65535, mid[0], mid[1], mid[2], mid[3], mid[4], mid[5], lo, hi]
+    pdu = [1, 16, 1, 19, 0, 9, 18]
+    for w in words9:
+        pdu = pdu + word_bytes(w)
+    return make_frame(pdu)
 """
 
 

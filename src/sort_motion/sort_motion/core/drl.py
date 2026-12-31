@@ -70,6 +70,15 @@ def make_pos_frame(pos):
 
 def word_bytes(v):
     return [(v >> 8) & 255, v & 255]
+
+def make_atomic_open_frame(cur, mid, pos):
+    lo = pos & 65535
+    hi = (pos >> 16) & 65535
+    words9 = [cur & 65535, mid[0], mid[1], mid[2], mid[3], mid[4], mid[5], lo, hi]
+    pdu = [1, 16, 1, 19, 0, 9, 18]
+    for w in words9:
+        pdu = pdu + word_bytes(w)
+    return make_frame(pdu)
 """
 
 
@@ -205,12 +214,12 @@ elif ram0[0] != 1:
     else:
         wait(0.22)
 {pre_close_block}if ok:
-    if not write_current_checked({int(open_current_ma)}):
+    mid_ram = read_words(276, 6)
+    if mid_ram is None:
         ok = False
         status_code = 243
 if ok:
-    wait(0.22)
-    open_frame = make_pos_frame({int(open_pulse)})
+    open_frame = make_atomic_open_frame({int(open_current_ma)}, mid_ram, {int(open_pulse)})
     fired = 0
     set_output_register_int(15, 10)
     amovej(posj({pos_str}), vel=[{vel_str}], acc=[{acc_str}])

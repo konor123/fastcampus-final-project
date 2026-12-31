@@ -149,7 +149,10 @@ class TestMarkerCanThrow(unittest.TestCase):
         t_c = mct.render_whip_throw_drl([90.0, 5.0, 85.0, 0.0, -10.0, 90.0], [120, 91, 114, 225, 171, 225], [240, 182, 228, 450, 342, 450], -92.5, open_current_ma=300, pre_close_pulse=None)
         self.assertNotIn("exit(", t_c)
         ast.parse(t_c)
-        self.assertIn("write_current_checked(300)", t_c)
+        body_c = t_c.split("set_output_register_int(15, 0)")[1]
+        self.assertNotIn("write_current_checked(", body_c)
+        self.assertIn("read_words(276, 6)", body_c)
+        self.assertIn("make_atomic_open_frame(300, mid_ram, 0)", body_c)
         self.assertIn("wait(1.25)", t_c)
 
     def test_drl_torque_enable_and_hw_error_guard(self) -> None:

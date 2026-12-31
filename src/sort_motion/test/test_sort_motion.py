@@ -256,6 +256,19 @@ class TestSortMotion(unittest.TestCase):
         self.assertIn("wait(1.25)", w_new)
         self.assertNotIn("exit(", g_new)
         self.assertNotIn("exit(", w_new)
+
+        w_live = drl.render_whip_throw_drl(
+            [90.0, 5.0, 85.0, 0.0, -10.0, 90.0],
+            [120, 91, 114, 225, 171, 225],
+            [240, 182, 228, 450, 342, 450],
+            -92.5,
+            open_current_ma=650,
+            pre_close_pulse=None,
+        )
+        body_live = w_live.split("set_output_register_int(15, 0)")[1]
+        self.assertNotIn("write_current_checked(", body_live)
+        self.assertIn("read_words(276, 6)", body_live)
+        self.assertIn("make_atomic_open_frame(650, mid_ram, 0)", body_live)
         with self.assertRaises(ValueError):
             drl.validate_drl_code("exit()", forbid_exit=True)
 

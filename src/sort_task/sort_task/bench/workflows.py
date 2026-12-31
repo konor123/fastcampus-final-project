@@ -396,8 +396,8 @@ def run_pick_and_throw(args) -> int:
         raise RuntimeError(f"open_current_ma 범위 오류: {open_ma} (150..660 mA)")
     nominal_h_mm = float(getattr(args, "nominal_height_mm", NOMINAL_CAN_HEIGHT_MM))
     grasp_z_ov = getattr(args, "grasp_z_override", None)
-    if grasp_z_ov is not None and not (145.0 <= float(grasp_z_ov) <= 260.0):
-        raise RuntimeError(f"grasp_z_override 범위 오류: {grasp_z_ov} (145..260 mm)")
+    if grasp_z_ov is not None and not (135.0 <= float(grasp_z_ov) <= 260.0):
+        raise RuntimeError(f"grasp_z_override 범위 오류: {grasp_z_ov} (135..260 mm)")
     require_vision = bool(getattr(args, "require_vision_verify", False))
     no_landing_cam = bool(getattr(args, "no_landing_cam", False))
     match_radius_mm = float(getattr(args, "target_match_radius_mm", 125.0))
@@ -595,7 +595,7 @@ def run_pick_and_throw(args) -> int:
             )
             cv2.imwrite("/tmp/can_view2.jpg", vis_v2)
 
-            z_flange_grasp = float(grasp_z_ov) if grasp_z_ov is not None else clamp_grasp_z_flange_mm(z_top_mm, offset_mm=125.0)
+            z_flange_grasp = float(grasp_z_ov) if grasp_z_ov is not None else clamp_grasp_z_flange_mm(z_top_mm, offset_mm=110.0)
             can_loc = {
                 "X_can_mm": round(X_can_mm, 2),
                 "Y_can_mm": round(Y_can_mm, 2),
@@ -622,7 +622,13 @@ def run_pick_and_throw(args) -> int:
             if not move_line(bot, grasp_px, vel=(30.0, 15.0), acc=(60.0, 30.0)):
                 raise RuntimeError("descend 이동 실패")
 
-            grasp = run_gripper_drl(bot, GRASP_TARGET_PULSE, grasp_ma, wait_s=3.0, context="grasp")
+            grasp = run_gripper_drl(
+                bot,
+                GRASP_TARGET_PULSE,
+                grasp_ma,
+                wait_s=(3.8 if grasp_ma <= 220 else 3.0),
+                context="grasp",
+            )
             pulse_ok = 150 <= grasp["pos_pulse"] <= 620
             cur_ok = abs(grasp["cur_ma"]) >= 80
             print(f"GRASP: pulse={grasp['pos_pulse']} (ok={pulse_ok}), cur={grasp['cur_ma']}mA (ok={cur_ok})")
