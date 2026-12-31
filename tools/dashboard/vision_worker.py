@@ -55,6 +55,15 @@ _MOCK_T_EE_CAM = np.array(
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+_SORT_PERCEPTION_ROOT = _REPO_ROOT / "src" / "sort_perception"
+if _SORT_PERCEPTION_ROOT.is_dir() and str(_SORT_PERCEPTION_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SORT_PERCEPTION_ROOT))
+
+from sort_perception.core.mask_geometry import (  # noqa: E402
+    analyze_mask_geometry,
+    project_mask_geometry_to_base,
+)
+from sort_perception.core.physical_prior import estimate_physical_properties  # noqa: E402
 
 
 def _rz(rad: float) -> np.ndarray:
@@ -256,6 +265,7 @@ def evaluate_spec300_detections(
     display_conf: float = 0.05,
     thresholds_frozen: bool = False,
     model_names: dict[Any, Any] | list[Any] | None = None,
+    color_bgr: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """Evaluate raw YOLO detections with SPEC-300 HOLD priority.
 
@@ -341,6 +351,8 @@ def evaluate_spec300_detections(
         if not thresholds_frozen:
             hold_reasons.append("unfrozen_thresholds_no_5frame_vote")
 
+        mask_geom = analyze_mask_geometry(det.get("mask_full"), color_bgr=color_bgr, cls_name=cls_name)
+
         results.append(
             {
                 "cls_id": int(det.get("cls_id", -1)),
@@ -350,6 +362,28 @@ def evaluate_spec300_detections(
                 "xyxy": [round(v, 1) for v in xyxy],
                 "bbox_wh": [round(xyxy[2] - xyxy[0], 1), round(xyxy[3] - xyxy[1], 1)],
                 "mask_area_px": int(mask_area) if mask_area is not None else None,
+                "mask_geom_valid": mask_geom["mask_geom_valid"],
+                "mask_solidity": mask_geom["mask_solidity"],
+                "mask_compactness": mask_geom["mask_compactness"],
+                "mask_rectangularity": mask_geom["mask_rectangularity"],
+                "mask_aspect_ratio": mask_geom["mask_aspect_ratio"],
+                "mask_wrinkle_density": mask_geom["mask_wrinkle_density"],
+                "mask_color_chroma_med": mask_geom["mask_color_chroma_med"],
+                "mask_color_lab_std": mask_geom["mask_color_lab_std"],
+                "mask_grasp_uv": mask_geom["mask_grasp_uv"],
+                "mask_chord_uv": mask_geom["mask_chord_uv"],
+                "mask_w_vis_px": mask_geom["mask_w_vis_px"],
+                "mask_yaw_img_rad": mask_geom["mask_yaw_img_rad"],
+                "mask_yaw_informative": mask_geom["mask_yaw_informative"],
+                "mask_grasp_method": mask_geom["mask_grasp_method"],
+                "mask_j6_mode_hint": mask_geom["mask_j6_mode_hint"],
+                "mask_wide_end": mask_geom["mask_wide_end"],
+                "mask_width_asym_ratio": mask_geom["mask_width_asym_ratio"],
+                "mask_cap_blob_hint": mask_geom["mask_cap_blob_hint"],
+                "mask_cap_end": mask_geom["mask_cap_end"],
+                "mask_cap_score": mask_geom["mask_cap_score"],
+                "mask_major_endpoints_uv": mask_geom["mask_major_endpoints_uv"],
+                "mask_visual_prior": mask_geom["mask_visual_prior"],
                 "overlap_class": overlap_class,
                 "overlap_conf": round(overlap_conf, 4) if overlap_conf is not None else None,
                 "overlap_gap": overlap_gap,
@@ -827,22 +861,28 @@ class VisionWorker:
 
     def _run_mock_inference(self, frame: RawFrame) -> tuple[list[dict[str, Any]], float]:
         t0 = time.perf_counter()
+        h, w = frame.color_bgr.shape[:2]
+        pet_mask = np.zeros((h, w), dtype=np.uint8)
+        pet_pts = np.array([[420, 550], [490, 580], [670, 355], [605, 305]], dtype=np.int32)
+        cv2.fillPoly(pet_mask, [pet_pts], 1)
+        other_mask = np.zeros((h, w), dtype=np.uint8)
+        cv2.circle(other_mask, (690, 485), 52, 1, -1)
         raw_dets = [
             {
                 "cls_id": 0,
                 "cls_name": "pet",
                 "conf": 0.685,
                 "xyxy": [400.0, 290.0, 690.0, 615.0],
-                "mask_area_px": 44080,
-                "mask_full": None,
+                "mask_area_px": int(pet_mask.sum()),
+                "mask_full": pet_mask > 0,
             },
             {
                 "cls_id": 2,
                 "cls_name": "other",
                 "conf": 0.442,
                 "xyxy": [635.0, 430.0, 745.0, 540.0],
-                "mask_area_px": 10100,
-                "mask_full": None,
+                "mask_area_px": int(other_mask.sum()),
+                "mask_full": other_mask > 0,
             },
         ]
         time.sleep(0.01)
@@ -1012,6 +1052,7 @@ class VisionWorker:
                 display_conf=0.05,
                 thresholds_frozen=False,
                 model_names=model_names,
+                color_bgr=frame.color_bgr,
             )
             overlay_bgr = self._draw_overlay(frame.color_bgr, raw_dets, evaluated, markers, cfg)
             depth_vis, depth_stats = self._colorize_depth(frame.depth_u16, frame.depth_scale)
@@ -1035,9 +1076,38 @@ class VisionWorker:
                     else:
                         ev["est_base_xy_mm"] = None
                         ev["in_grasp_zone"] = False
+                    if (
+                        self._k_mat is not None
+                        and self._dist is not None
+                        and ev.get("mask_geom_valid")
+                    ):
+                        m_proj = project_mask_geometry_to_base(ev, self._k_mat, self._dist, T_bc_now, z_est_mm)
+                        ev.update(m_proj)
+                        ev["physical_prior"] = estimate_physical_properties(ev, cls_name=str(ev.get("cls_name") or ""))
+                    else:
+                        ev.update(
+                            {
+                                "mask_grasp_base_xy_mm": None,
+                                "mask_w_vis_mm": None,
+                                "mask_yaw_rad": None,
+                                "mask_area_proj_mm2": None,
+                                "mask_major_len_mm": None,
+                                "physical_prior": None,
+                            }
+                        )
                 else:
                     ev["est_base_xy_mm"] = None
                     ev["in_grasp_zone"] = False
+                    ev.update(
+                        {
+                            "mask_grasp_base_xy_mm": None,
+                            "mask_w_vis_mm": None,
+                            "mask_yaw_rad": None,
+                            "mask_area_proj_mm2": None,
+                            "mask_major_len_mm": None,
+                            "physical_prior": None,
+                        }
+                    )
 
             # Encode once outside locks so all MJPEG viewers share identical bytes.
             ok_ov, ov_buf = cv2.imencode(".jpg", overlay_bgr, enc_params)

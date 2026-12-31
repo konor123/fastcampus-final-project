@@ -272,6 +272,43 @@ class TestSpec300Diagnostics(unittest.TestCase):
         self.assertEqual(ev_unk[0]["schema"], "unknown")
         self.assertEqual(ev_unk[0]["first_hold_reason"], "unknown_model_schema")
 
+    def test_mask_geometry_scalar_fields_preserve_hold_contract(self) -> None:
+        mask = np.zeros((800, 1280), dtype=bool)
+        mask[260:540, 580:660] = True
+        color = np.full((800, 1280, 3), 180, dtype=np.uint8)
+        raw_dets = [
+            {
+                "cls_id": 0,
+                "cls_name": "pet",
+                "conf": 0.90,
+                "xyxy": [580.0, 260.0, 660.0, 540.0],
+                "mask_area_px": int(mask.sum()),
+                "mask_full": mask,
+            },
+        ]
+        ev = evaluate_spec300_detections(
+            raw_dets,
+            None,
+            0.001,
+            spec_conf_tau=0.75,
+            spec_margin_tau=0.15,
+            thresholds_frozen=True,
+            model_names={0: "pet", 1: "can", 2: "other"},
+            color_bgr=color,
+        )
+        self.assertEqual(ev[0]["decision"], "PASS")
+        self.assertEqual(ev[0]["hold_reasons"], [])
+        self.assertTrue(ev[0]["mask_geom_valid"])
+        self.assertIn("mask_solidity", ev[0])
+        self.assertIn("mask_rectangularity", ev[0])
+        self.assertIn("mask_color_chroma_med", ev[0])
+        self.assertIn("mask_color_lab_std", ev[0])
+        self.assertIn("mask_grasp_uv", ev[0])
+        self.assertIn("mask_j6_mode_hint", ev[0])
+        self.assertIn("mask_visual_prior", ev[0])
+        self.assertNotIn("mask_full", ev[0])
+        json.dumps(ev[0])
+
 
 class TestBridgeAndServerIntegration(unittest.TestCase):
     def setUp(self) -> None:

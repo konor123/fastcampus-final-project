@@ -302,3 +302,97 @@ def plan_whip_throw(
         j1_bounds=j1_bounds, v_gain=v_gain, com_z_offset_m=com_z_offset_m,
         v_eff=v_eff,
     )
+
+
+def evaluate_k_drag_envelope(
+    g_xyz_m: list[float] | tuple[float, float, float] | np.ndarray,
+    k_drag_nom: float,
+    k_drag_lo: float,
+    k_drag_hi: float,
+    *,
+    bin_mouth_m: float = 0.250,
+    max_spread_frac: float = 0.80,
+    max_err_frac: float = 0.45,
+    tau_lead_s: float = 0.305,
+    profile: str = "auto",
+    v_eff: float = 1.0,
+) -> dict[str, Any]:
+    """Check nominal feasibility and landing spread across [k_drag_lo, k_drag_hi]."""
+    gx, gy, gz = [float(v) for v in g_xyz_m]
+    R_bin = math.hypot(gx, gy)
+    plan_nom = plan_whip_throw(
+        g_xyz_m,
+        k_drag=float(k_drag_nom),
+        tau_lead_s=tau_lead_s,
+        profile=profile,
+        v_eff=v_eff,
+    )
+    if not plan_nom.get("feasible"):
+        return {
+            "feasible": False,
+            "within_bin_envelope": False,
+            "needs_palpation_narrowing": False,
+            "worst_case_reachable": False,
+            "reason": "NOMINAL_INFEASIBLE",
+            "R_bin_m": round(R_bin, 4),
+            "r_at_k_lo_m": None,
+            "r_at_k_hi_m": None,
+            "spread_mm": None,
+            "max_abs_err_mm": None,
+            "plan_nom": plan_nom,
+        }
+
+    r0 = float(plan_nom["rel_r_m"])
+    z0 = float(plan_nom["rel_z_m"])
+    v0 = float(plan_nom["rel_v_mps"]) * float(v_eff)
+    th = math.radians(float(plan_nom["rel_elev_deg"]))
+
+    r_lo_k, _, _ = simulate_landing_r(r0, z0, v0, th, float(k_drag_lo), gz)
+    r_hi_k, _, _ = simulate_landing_r(r0, z0, v0, th, float(k_drag_hi), gz)
+
+    if r_lo_k is None or r_hi_k is None:
+        return {
+            "feasible": True,
+            "within_bin_envelope": False,
+            "needs_palpation_narrowing": False,
+            "worst_case_reachable": False,
+            "reason": "SIMULATION_FAILED",
+            "R_bin_m": round(R_bin, 4),
+            "r_at_k_lo_m": round(r_lo_k, 4) if r_lo_k is not None else None,
+            "r_at_k_hi_m": round(r_hi_k, 4) if r_hi_k is not None else None,
+            "spread_mm": None,
+            "max_abs_err_mm": None,
+            "plan_nom": plan_nom,
+        }
+
+    spread_mm = abs(r_lo_k - r_hi_k) * 1000.0
+    max_abs_err_mm = max(abs(r_lo_k - R_bin), abs(r_hi_k - R_bin)) * 1000.0
+    mouth_mm = float(bin_mouth_m) * 1000.0
+    within = (spread_mm <= float(max_spread_frac) * mouth_mm) and (
+        max_abs_err_mm <= float(max_err_frac) * mouth_mm
+    )
+
+    plan_hi = plan_whip_throw(
+        g_xyz_m,
+        k_drag=float(k_drag_hi),
+        tau_lead_s=tau_lead_s,
+        profile=profile,
+        v_eff=v_eff,
+    )
+    worst_reachable = bool(plan_hi.get("feasible"))
+    # Nominal is feasible here, so palpation can distinguish throwable low-k items from unreachable high-k items.
+    needs_narrowing = bool(not within)
+
+    return {
+        "feasible": True,
+        "within_bin_envelope": bool(within),
+        "needs_palpation_narrowing": needs_narrowing,
+        "worst_case_reachable": worst_reachable,
+        "reason": "OK" if within else ("NEEDS_PALPATION" if needs_narrowing else "OUT_OF_ENVELOPE"),
+        "R_bin_m": round(R_bin, 4),
+        "r_at_k_lo_m": round(r_lo_k, 4),
+        "r_at_k_hi_m": round(r_hi_k, 4),
+        "spread_mm": round(spread_mm, 1),
+        "max_abs_err_mm": round(max_abs_err_mm, 1),
+        "plan_nom": plan_nom,
+    }
