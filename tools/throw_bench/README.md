@@ -11,6 +11,11 @@
 | `02_arm_swing_speed.py` | `MoveSplineJoint` 빈손 스윙의 `100 Hz` 관절 시계열 기반 TCP 최대 속도·감속 호·알람 실측 |
 | `03_moving_release.py` | 스윙 중 동시 릴리즈(`resident` 상주 DRL vs `single-drl` `amovesj` 비교) 실측 |
 | `test_throw_bench.py` | CRC·레지스터·FK·스윙 지표·DRL 구문·CLI `--dry-run` 오프라인 단위 시험 |
+| `bottle_throw.py` | 페트병 확인(`look`), 집기(`pick`), 쥐었다 놓기 시험(`open-test`), 빈손 스윙(`swing`), 투척(`throw`)과 스윙 계획 생성 |
+| `empty_swing.py` | 카메라 없이 하는 빈손 스윙. 실제 시간, 손목 끝 속도, 개방 신호 시각을 기록 |
+| `open_test.py` | 팔을 세운 채 그리퍼 개방 지연을 측정 |
+| `slow_camera.py`, `yolo_worker.py` | 프레임이 느린 카메라용 촬영과 YOLO 추론 보조 |
+| `history.py` | 시험 기록 추가와 `records/throw_history/index.html` 생성. 결과와 판단은 이 기록을 본다 |
 
 ## 현장 실행 순서 (`legionpc`)
 
