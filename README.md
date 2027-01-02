@@ -8,8 +8,8 @@
 
 | 구분 | 내용 |
 |---|---|
-| **구현·검증 완료** | `e0509_bringup` + 기능 단위 ROS 2 패키지 `sort_motion` · `sort_perception` · `sort_task` (`4/6` 패키지, `colcon build`/`test`), D455F `341522302478` color `T_ee_cam` 19자세 `PARK` (`0.36 px` 재투영), 3클래스 `YOLO11s-seg` `field_v4` (`field_val 8/8`, 밝기 반사실 `8/8`, `combined_test Mask mAP50 0.7768`, ONNX 검증), 팀 웹 대시보드(분리배출 실행·카메라 클릭 투척·고정 PIN 영구 저장) 및 교차 PC FastDDS 유니캐스트 원격 제어, `CAN` 실기 마커 계측 투척 입수 `2`회 성공(`12/26 R=1.355 m`, `12/28 R=1.4501 m`), 정지 `FC16(275..283)` 단일 원자 개방 ACK 검증 및 코드 분리(`d264e90`) |
-| **진행 중 / 통합 대기** | `PLAN.md`·`SPEC-200` 잔여 보정(`20`점 TCP 접촉 `validation.md`, `depth_camera.json`, `T_color_depth.json`, 활성 `Min-Z`, `T_marker_mouth_id{0,1,2}.json`), `d264e90` 현장 PC 동기화·재빌드·재시험 및 `PET` 실기 투척(`pet_t10`)·부하 중 `FC16` 검증, `SPEC-300` v0.4 3클래스 통일·`thresholds-v1.yaml` 동결, Phase 3.5 비전·그리퍼 능동 촉진(쪼물딱) Step 0–2, `sort_interfaces` · `sort_mocks` · `sim/mujoco_throw/`(MuJoCo MJX 잔차 RL) · 동적 `VERIFY` · 3통 통합 E2E |
+| **구현·검증 완료** | `e0509_bringup` + 기능 단위 ROS 2 패키지 `sort_motion` · `sort_perception` · `sort_task` (`4/6` 패키지, `colcon build`/`test`), D455F `341522302478` color `T_ee_cam` 19자세 `PARK` (`0.36 px` 재투영), 3클래스 `YOLO11s-seg` `field_v4` (`field_val 8/8`, 밝기 반사실 `8/8`, `combined_test Mask mAP50 0.7768`, ONNX 검증), 팀 웹 대시보드(분리배출 실행·카메라 클릭 투척·고정 PIN 영구 저장) 및 교차 PC FastDDS 유니캐스트 원격 제어, `CAN` 실기 마커 계측 투척 입수 `2`회 성공(`12/26 R=1.355 m`, `12/28 R=1.4501 m`), 정지 `FC16(275..283)` 단일 원자 개방 ACK 검증 및 코드 분리(`d264e90`), 비전 마스크 기하·투척 물성 사전 추정·항력 포락선 검사 오프라인 구현·검증(`4cbc9a2`, `55/55`·`home` PC `val 332`장), 중간발표 제출 샘플 PDF(`3b00cc5`) |
+| **진행 중 / 통합 대기** | `PLAN.md`·`SPEC-200` 잔여 보정(`20`점 TCP 접촉 `validation.md`, `depth_camera.json`, `T_color_depth.json`, 활성 `Min-Z`, `T_marker_mouth_id{0,1,2}.json`), `d264e90`·`4cbc9a2` 현장 PC 동기화·재빌드·재시험 및 `PET` 실기 투척(`pet_t10`)·부하 중 `FC16` 검증, `SPEC-300` v0.4 3클래스 통일·`thresholds-v1.yaml` 동결, Phase 3.5 `workflows.py` 단축 yaw·포락선 연동 및 Step 0–2 실기 촉진, `sort_interfaces` · `sort_mocks` · `sim/mujoco_throw/`(MuJoCo MJX 잔차 RL) · 동적 `VERIFY` · 3통 통합 E2E |
 
 **주요 문서 바로가기:** [docs/WORKLOG.md](docs/WORKLOG.md) (4단계 기술 문서·PoC·V&V·트러블슈팅) · [PLAN.md](PLAN.md) · [TODOs.md](TODOs.md) · [specs/README.md](specs/README.md) · [models/README.md](models/README.md) · [tools/dashboard/README.md](tools/dashboard/README.md)
 
@@ -61,21 +61,21 @@ base
 | 경로 | 역할 | 상태 |
 |---|---|---|
 | `src/e0509_bringup/` | Doosan E0509 ROS 2 Jazzy 브링업 (`dsr01`, `virtual`/`real`) | 구현·검증 완료 |
-| `src/sort_motion/` | 기구학·탄도·프로파일·계획·DRL/Modbus 코어 및 Doosan 어댑터 | 구현·단위 테스트 완료 (`d264e90` 현장 PC 동기화·재빌드·재시험 대기) |
-| `src/sort_perception/` | 보정 검증 로더·SI 기하·AprilTag `36h11`·표적 위치 추정·대시보드 소스 | 구현·단위 테스트 완료 |
+| `src/sort_motion/` | 기구학·탄도·프로파일·계획(`evaluate_k_drag_envelope`, `4cbc9a2`)·DRL/Modbus 코어 및 Doosan 어댑터 | 구현·단위 테스트 완료 (`d264e90`·`4cbc9a2` 현장 PC 동기화·재빌드·재시험 대기) |
+| `src/sort_perception/` | 보정 검증 로더·SI 기하·AprilTag `36h11`·표적 위치 추정·대시보드 소스·`mask_geometry.py`·`physical_prior.py`(`4cbc9a2`) | 구현·단위 테스트 완료 |
 | `src/sort_task/` | 가드·기록·벤치 포즈·낙하 카메라·워크플로 및 `marker_can_throw` CLI | 구현·단위 테스트 완료 (`d264e90` 현장 PC 동기화·재빌드·재시험 대기) |
 | `src/sort_interfaces/`, `src/sort_mocks/`, `sim/mujoco_throw/` | 계약 `v0.2` 인터페이스, 오류 주입 mock, MuJoCo(MJX) 잔차 RL | 명세 완료 (`SPEC-010`, `410`, `500`), 구현 대기 |
 | `cal/2026-12-21-handeye-341522302478/` | D455F `1280×800` 내부 파라미터, `19`자세 `PARK` `T_ee_cam.json`, 해시 | `T_ee_cam` 완료, depth·`20`점 접촉 대기 |
 | `models/` | 3클래스 `field_v4` 기본 모델(`best.pt`, `best.onnx`, `SHA256SUMS`) 및 구 4클래스 보관본 | 추적·검증 완료 |
 | `assets/markers/` | 인쇄용 AprilTag `36h11` (`ID 0: PET`, `1: CAN`, `2: OTHER`, `200×240 mm`) | 인쇄 자산 확정 |
 | `specs/` | `SPEC-000`–`SPEC-500` 요구사항 명세 | v0.x 작성 완료 (`SPEC-300` 3클래스 개정 대기) |
-| `records/bench/` | 현장 벤치 실측 기록 | 오버핸드·탄도 벤치 보관 |
+| `records/bench/` | 현장 벤치 및 오프라인 검증 기록 | 오버핸드·탄도 벤치 및 [비전 물성 추정·능동 촉진 설계 기록](records/bench/vision-material-prior-and-palpation-design-2026-12-31.md) 보관 |
 | `tools/dashboard/` | 팀 웹 대시보드(분리배출 실행·카메라 클릭 투척·안전 잠금·고정 PIN) | 구현·무구동/읽기 전용 검증 완료 |
 | `tools/ros_remote/` | FastDDS 유니캐스트 프로필 생성기 및 교차 PC `/e0509_remote/*` 도구 | 구현·실통신 검증 완료 |
 | `tools/handeye/` | Eye-in-Hand 19자세 수집·보정(`collect.py`, `calibrate.py`, `camera_view.py`) | 구현·사용 완료 |
 | `tools/throw_bench/` | 3단계 투척 가능성 벤치 및 원본 `marker_can_throw.py` | 원본 보존 |
 | `tools/yolo/` | TACO·AI-Hub·PBC SAM2.1-b·Copy-Paste·현장 파인튜닝 파이프라인 | 구현·`field_v4` 반영 완료 |
-| `docs/` | 통합 작업 기록([WORKLOG.md](docs/WORKLOG.md)) 및 문서화 가이드 PDF | 유지 |
+| `docs/` | 통합 작업 기록([WORKLOG.md](docs/WORKLOG.md)), 문서화 가이드 PDF, 중간발표 제출 샘플 PDF(`3b00cc5`) | 유지 |
 
 ---
 

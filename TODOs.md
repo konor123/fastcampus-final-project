@@ -68,7 +68,8 @@ Phase 0 (계약 v0.2 · mock · 직결망)
 
 ### Step 1 — 비전 사전 촉진 · 안전 보완 · 2점 강성
 
-- [ ] `[ON]`/`[OFF]` `sort_perception/core/mask_geometry.py` 구현(`mask_full` → 단축 yaw, `solidity` 기반 DT/waist vs PCA `w(s)` 파지점, `J6=±90°` 비대칭, 캡 끝단 blob 힌트, `w_vis` 라벨-only 감지 게이트) 및 기존 `field_v4` 오프라인 검증 + `vision_worker.py` 스칼라 필드 노출(기존 `HOLD` 계약 불변) — 산출물: `src/sort_perception/sort_perception/core/mask_geometry.py`, 단위 시험 / PASS: 고정 `home_ori` yaw 해제, `w_vis` 라벨-only 탐지 검증, 기존 테스트 회귀 `0`건 (`PLAN.md` 4.5)
+- [x] `[ON]` `sort_perception/core/mask_geometry.py` · `physical_prior.py` · `planner.py`(`evaluate_k_drag_envelope`) 구현, `vision_worker.py` 스칼라/`physical_prior` 노출(기존 `HOLD` 계약 불변), GCE 단위 테스트 `55/55`·D455F 현장 8장 ONNX·`home` PC `val 332`장 검증 완료 — 산출물: `4cbc9a2`, `records/bench/vision-material-prior-and-palpation-design-2026-12-31.md`
+- [ ] `[ON]`/`[OFF]` `workflows.py` 고정 `home_ori` yaw 해제·`J6` 비대칭 정렬·스테레오 `height_mm`·`evaluate_k_drag_envelope` 연동 및 D455F 고정 거리 `other` 실물(종이공·스펀지·종이컵·접힌 상자) 임계값 재보정 — 산출물: `src/sort_task/`, `records/bench/palpation-vision-calib.md` / PASS: 고정 yaw 해제, `other` 실물 오분류율 확인, 기존 테스트 회귀 `0`건 (`PLAN.md` 4.5)
 - [ ] `[ON]`/`[OFF]` `workflows.py`·`guards.py`·`drl.py` 안전 보완(`10 mm` 저고도 무재명령 리프트·`485 mm` 선리프트 제거, 촉진 후 `Profile_Velocity` 복구 확인, 실측 `w(p)` 기반 `GRASP_TARGET_PULSE`/`pulse_ok` 창 재설정, `FC16(275..283)` 부하 중 실기 검증) — 산출물: `src/sort_motion/`, `src/sort_task/`, `records/bench/fc16-loaded.md` / PASS: 부하 중 `FC16` 정상 개방·압착 이탈 `0`건, 저속 프로파일 복사 `0`건 (`PLAN.md` 4.5, 5)
 - [ ] `[ON]`/`[OFF]` 1차 2점 강성(`w_1, w_2`, 변위 하드 상한 `p_cap`) DRL·규칙표 구현 및 캔 반복 `3σ` 문턱 `δ` 실측 — 산출물: `render_palpate_drl`, `src/sort_task/sort_task/core/palpation.py` / PASS: `c < δ` 강체 판정 일관성 확인, 얇은 PET 좌굴 손상 `0`건 (`PLAN.md` 4.5)
 

@@ -3,10 +3,10 @@
 > **한 줄 요약:** Doosan E0509 손목 장착 Intel RealSense D455F(Eye-in-Hand)와 ROBOTIS RH-P12-RN(A) 능동 릴리즈로 임의 연속 위치에 배치·교환된 AprilTag 쓰레기통(`250 × 250 × 380 mm`)에 3종 폐기물(`PET` · `CAN` · `OTHER`)을 분류·투척하는 자율 분리배출 시스템
 >
 > - **저장소:** [konor123/fastcampus-final-project](https://github.com/konor123/fastcampus-final-project) · [README.md](../README.md) · [PLAN.md](../PLAN.md) · [TODOs.md](../TODOs.md) · [specs/README.md](../specs/README.md)
-> - **대상 기간:** `2026-12-14` – `2026-12-31` (기준 커밋 `d3c6969`)
-> - **산출 완료:** `e0509_bringup` + 기능 단위 ROS 2 패키지 3종(`sort_motion`, `sort_perception`, `sort_task` = `4/6`), D455F `1280×800` `T_ee_cam` 19자세 `PARK`, 3클래스 `YOLO11s-seg` `field_v4` 모델·ONNX(`SHA256SUMS`), 팀 웹 대시보드(분리배출 실행·카메라 클릭 투척·고정 PIN)·교차 PC FastDDS 유니캐스트 게이트웨이, `FC16(275..283)` 단일 원자 개방 분리·심도/저전류 파지 반영(`d264e90`), `SPEC-000`–`500` 명세 및 Phase 3.5 능동 촉진 계획(`0c2a609`, `d3c6969`)
+> - **대상 기간:** `2026-12-14` – `2027-01-02` (기준 커밋 `3b00cc5`)
+> - **산출 완료:** `e0509_bringup` + 기능 단위 ROS 2 패키지 3종(`sort_motion`, `sort_perception`, `sort_task` = `4/6`), D455F `1280×800` `T_ee_cam` 19자세 `PARK`, 3클래스 `YOLO11s-seg` `field_v4` 모델·ONNX(`SHA256SUMS`), 팀 웹 대시보드(분리배출 실행·카메라 클릭 투척·고정 PIN)·교차 PC FastDDS 유니캐스트 게이트웨이, `FC16(275..283)` 단일 원자 개방 분리·심도/저전류 파지 반영(`d264e90`), `SPEC-000`–`500` 명세 및 Phase 3.5 능동 촉진 계획(`0c2a609`, `d3c6969`), 비전 마스크 기하·투척 물성 사전 추정·항력 포락선 검사 오프라인 구현·검증(`4cbc9a2`, [vision-material-prior-and-palpation-design-2026-12-31.md](../records/bench/vision-material-prior-and-palpation-design-2026-12-31.md)), 중간발표 제출 샘플 PDF(`3b00cc5`)
 > - **현장 벤치 결과:** `WHIP-C45-E5-76pct` 오버핸드 실물 투척 `1`회 성공(`12/24`, 저장소 추적 기록), AprilTag `CAN` 계측 + `WHIP-LONG-Y` 통 입수 `2`회 성공(`12/26 R=1.355 m`, `12/28` 패키지 CLI `R=1.4501 m` — `15144c9` 검증 요약; 원본 AVI/JSON/CSV는 현장 PC `records/bench/throw_bench/` 보관, git 미추적), `PET` `1–9`차 시행(`T6`에서 `J6=+90°`로 걸림 해소 관측, 정지 `FC16(275..283)` `fw=15` ACK 통과, `pet_t10` 미실행; 원본 로그 현장 PC 보관)
-> - **구동 차단 조건(미충족) 및 통합 대기:** `PLAN.md`·`SPEC-200` 기준 작업대 2높이 `20`점 TCP 접촉·원거리 표적 검증(`validation.md`) 및 depth 보정(`depth_camera.json`, `T_color_depth.json`, 활성 `Min-Z`) 미완료; `d264e90` 현장 PC 동기화·재빌드·재시험 및 부하 중 `FC16` 실기 검증 미완료; `SPEC-300` v0.4 3클래스 정식 통일·`thresholds-v1.yaml` 동결, Phase 3.5 능동 촉진 Step 0–2, `sort_interfaces` · `sort_mocks` · `sim/mujoco_throw/` · 동적 `VERIFY` · 3통 통합 E2E 대기
+> - **구동 차단 조건(미충족) 및 통합 대기:** `PLAN.md`·`SPEC-200` 기준 작업대 2높이 `20`점 TCP 접촉·원거리 표적 검증(`validation.md`) 및 depth 보정(`depth_camera.json`, `T_color_depth.json`, 활성 `Min-Z`) 미완료; `d264e90` 현장 PC 동기화·재빌드·재시험 및 부하 중 `FC16` 실기 검증 미완료; `SPEC-300` v0.4 3클래스 정식 통일·`thresholds-v1.yaml` 동결, Phase 3.5 `workflows.py` 단축 yaw·포락선 연동 및 Step 0 계측·실기 촉진(Step 1 오프라인 비전·물성 추정 모듈은 `4cbc9a2` 완료), `sort_interfaces` · `sort_mocks` · `sim/mujoco_throw/` · 동적 `VERIFY` · 3통 통합 E2E 대기
 
 ---
 
@@ -97,8 +97,8 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 | 모듈 / 패키지 | 구분 | 역할 | 현재 상태 |
 |---|---|---|---|
 | `src/e0509_bringup/` | ROS 2 패키지 (1/6) | Doosan E0509 ROS 2 Jazzy 드라이버 브링업(`dsr01`, `virtual`/`real`) | 구현 · 실기 검증 완료 |
-| `src/sort_motion/` | ROS 2 패키지 (2/6) | 기구학·탄도·프로파일·계획·Stage A 보정·DRL/Modbus 코어(`FC16` 포함) 및 Doosan 어댑터 | 구현 · 테스트 완료 (`d264e90` 현장 PC 동기화·재빌드·재시험 대기) |
-| `src/sort_perception/` | ROS 2 패키지 (3/6) | 보정 검증 로더·SI 기하·AprilTag `36h11`·표적 위치 추정·대시보드 비전 소스 | 구현 · 테스트 완료 |
+| `src/sort_motion/` | ROS 2 패키지 (2/6) | 기구학·탄도·프로파일·계획(`evaluate_k_drag_envelope` 포함, `4cbc9a2`)·Stage A 보정·DRL/Modbus 코어(`FC16` 포함) 및 Doosan 어댑터 | 구현 · 테스트 완료 (`d264e90`·`4cbc9a2` 현장 PC 동기화·재빌드·재시험 대기) |
+| `src/sort_perception/` | ROS 2 패키지 (3/6) | 보정 검증 로더·SI 기하·AprilTag `36h11`·표적 위치 추정·대시보드 비전 소스·`mask_geometry.py`·`physical_prior.py`(`4cbc9a2`) | 구현 · 테스트 완료 |
 | `src/sort_task/` | ROS 2 패키지 (4/6) | 가드·기록·벤치 포즈·낙하 카메라·워크플로 및 `marker_can_throw` CLI (`can`/`pet`/`other`/`auto`) | 구현 · 테스트 완료 (`d264e90` 현장 PC 동기화·재빌드·재시험 대기) |
 | `src/sort_interfaces/`, `src/sort_mocks/` | ROS 2 신규 2패키지 (5–6/6) | 계약 `v0.2` 인터페이스(`BinPose`, `BinMap`, `PolicyInput` 등), 오류 주입 mock | 명세 완료 (`SPEC-010`, `500`), 구현 대기 |
 | `sim/mujoco_throw/` | 시뮬레이션 · RL 디렉터리 | MuJoCo(MJX) 6-DOF DR 환경, `CEM→1-step PPO` 잔차 RL, `10–30`회 이진 편향 적응기 | 명세 완료 (`SPEC-410`), 구현 대기 |
@@ -106,7 +106,7 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 | `tools/generate_markers.py`, `assets/markers/` | 마커 도구 | AprilTag `36h11` 인쇄용 SVG/PDF 생성(하단 `PET/CAN/OTHER` 확장) | 구현 완료 |
 | `tools/yolo/` | 비전 학습 파이프라인 | TACO·AI-Hub·PBC SAM2.1-b·공통 배경 Copy-Paste·양방향 노출 증강·조명 급변 가드·평가 | 구현 · 3클래스 `field_v4` 반영 완료 |
 | `tools/throw_bench/` | 투척 벤치 도구 | 그리퍼 속도(`01`), 스윙(`02`), 이동 릴리즈(`03`), `marker_can_throw.py` | 원본 보존 (`d264e90` 원자 개방 동기화 반영) |
-| `tools/dashboard/` | 팀 웹 대시보드 | `robot_bridge.py`, `vision_worker.py`, `auth_lock.py`, `server.py`, `static/` | 구현 · 무구동/읽기 전용 검증 완료 (`63ba144`) |
+| `tools/dashboard/` | 팀 웹 대시보드 | `robot_bridge.py`, `vision_worker.py`(`mask_*`·`physical_prior` 노출, `4cbc9a2`), `auth_lock.py`, `server.py`, `static/` | 구현 · 무구동/읽기 전용 검증 완료 (`63ba144`, `4cbc9a2`) |
 | `tools/ros_remote/` | 원격 ROS 2 도구 | FastDDS 유니캐스트 XML 생성기, 원격 클라이언트 환경, `/e0509_remote/*` 표준 토픽 | 구현 · 실통신 검증 완료 |
 
 | 구분 | 인터페이스명 (`SPEC-010` schema `v0.2` 및 현행 스택) | 용도 · 핵심 제약 |
@@ -149,7 +149,8 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 | `ADR-06` | `2026-12-26`–`12-28` | `tools/dashboard`, `tools/ros_remote` | 팀 대시보드 · 클릭 투척 · 원격 통신 | FastDDS 유니캐스트(`0–11`) + `interfaceWhiteList` 격리; **단발 실행 + 1클릭 재실행**(무인 자동 루프 보류); 카메라 클릭 표적 투영; `--require-vision-verify` 대시보드 기본 켬; 고정 팀 PIN 영구 저장(`~/.config/final-project-dashboard/pin.txt`, `0600`) | Wi-Fi 멀티캐스트 의존 폐기, 대시보드 내 붉은 깊이 경고 바 제거(`depth` 수집 유지), 무인 연속 자동 루프 보류 | LAN `3.9 ms` / Tailscale `13.5 ms`, `110.120.1.4` UDP 소켓 `0`건, 클릭 투영 오차 `(0.00, 0.06) mm`, `11/11` 테스트 통과 | 채택 (실물 클릭 투척·웹 STOP 실구동 대기) |
 | `ADR-07` | `2026-12-27` | `tools/throw_bench`, `sort_motion` | Reactive Grasp 도입 범위 | 현행 결함 선행 수정 + 그리퍼 상태 폐루프·마이크로 리프트(`A1`) + 정지 RGB 재관측(`B`) 우선 | 연속 비주얼 서보잉(`C`)·외부 프레임워크(GG-CNN / MIT ReactiveGrasp / MoveIt Servo) 보류·제외 | D455F `Min-Z 520 mm` 하강 맹목 구간(`d=250 mm`→`Z_cam=213.5 mm`), `servol` `100 ms` 지연, non-FTS 제약 | 검토 완료 (`ADR-09`로 구체화) |
 | `ADR-08` | `2026-12-28` | `src/sort_{motion,perception,task}` | ROS 2 패키지 분리 전략 | **단계적 비순환 분리(C안):** `sort_motion` → `sort_perception` → `sort_task` (`15144c9`), Doosan 단위 변환을 `sort_motion/motion_adapter.py` 단일 지점으로 고정, `tools/throw_bench/` 원본 보존 | 5개 패키지·IDL 일괄 생성(A안) 및 단일 모듈형(B안) 폐기 | `SPEC-000` 권한 단일화 경계를 유지하면서 동작 보존 추출과 결함 수정을 분리 검증 가능(`colcon test 17/17`) | 채택 (구현 완료) |
-| `ADR-09` | `2026-12-30`–`12-31` | `PLAN.md`, `TODOs.md` | 불규칙 시편 물성 인지 및 시편 범위 | 비전 `mask_full` 단축 파지 정렬 + **RH-P12 탁상 능동 촉진(쪼물딱: 2단 눌림 `c` + 능동 후퇴·동일 방향 재접촉 복원 `ρ`)** + `10 mm` 저고도 무재명령 리프트 + 6종 원형 규칙표; **빈 용기·건조 시편 `12`종 한정** | `1181:1` 비역구동 감속기에서 `Goal_Current` 단순 하향, 소표본 연속 회귀(Ridge/GBDT), `1.5 L` 대형 병, 비닐/평면 종이, **액체 잔류·젖은 시편 및 팔 관절 토크 차분 검사**(`d3c6969`) 제외 | Mode 5 전류는 힘 센서가 아닌 상한값이므로 변위·복원 히스테리시스(`c`, `ρ`)가 핵심 관측치이며, 소표본 과적합 방지 및 건조·투척 가능 대상 집중 | 채택 (Step 0 계측 대기) |
+| `ADR-09` | `2026-12-30`–`12-31` | `PLAN.md`, `TODOs.md` | 불규칙 시편 물성 인지 및 시편 범위 | 비전 `mask_full` 단축 파지 정렬 + **RH-P12 탁상 능동 촉진(쪼물딱: 2단 눌림 `c` + 능동 후퇴·동일 방향 재접촉 복원 `ρ`)** + `10 mm` 저고도 무재명령 리프트 + 6종 원형 규칙표; **빈 용기·건조 시편 `12`종 한정** | `1181:1` 비역구동 감속기에서 `Goal_Current` 단순 하향, 소표본 연속 회귀(Ridge/GBDT), `1.5 L` 대형 병, 비닐/평면 종이, **액체 잔류·젖은 시편 및 팔 관절 토크 차분 검사**(`d3c6969`) 제외 | Mode 5 전류는 힘 센서가 아닌 상한값이므로 변위·복원 히스테리시스(`c`, `ρ`)가 핵심 관측치이며, 소표본 과적합 방지 및 건조·투척 가능 대상 집중 | 채택 (Step 1 오프라인 비전 모듈 완료 `4cbc9a2` / Step 0·실기 대기) |
+| `ADR-10` | `2026-12-31` | `sort_perception`, `sort_motion`, `tools/dashboard` | 투척용 물리 속성(`k_drag`) 사전 추정 구조 | 문헌·규격 물성표(`MATERIAL_PRIORS`, 코시 `A_mean = S_convex/4`) + 비전 `other` 세부 유형 분류 + 촉진 보완(`c, ρ`, 밀봉 공기 스프링·`w_touch` 복원)으로 `k_drag [lo, nom, hi]` 및 `250 mm` 착지 포락선(`NEEDS_PALPATION`) 산출(`4cbc9a2`) | RGB 단독 질량 정밀 역산, `k_hi` 미도달 시 촉진 없이 즉시 탈락 처리 폐기 | 알루미늄 캔은 크기만으로 `k ≈ 0.30 /m` 좁힘 가능하나 PET·`other`는 벽두께·밀도 편차가 커 촉진 전 포락선 판정(`NEEDS_PALPATION`)으로 분리 필요 | 채택 (오프라인 검증 완료, `workflows.py` 연동 대기) |
 
 ---
 
@@ -169,8 +170,10 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 | `2026-12-28 (오전)` | `legionpc` · 개발 환경 | 기능 단위 ROS 2 패키지 3종 분리(`15144c9`) 및 패키지 CLI `ros2 run sort_task marker_can_throw` `CAN` 실물 투척 | `colcon build 2.41 s`, `colcon test 17/17`; `CAN ID 1` `R = 1.4501 m`, `reproj 0.042 px`, `300/300 mA`, `drl_lag 29.8 ms`, `#131–#134` 입구 진입 **현장 성공 확정** |
 | `2026-12-28 (오후 1)` | `legionpc` · 개발 환경 | 구겨진 투명 PET(`#23–#25`) 반영 `field_v4` 파인튜닝(`f756fc2`) 및 대시보드 분리배출 실행·카메라 클릭 투척·고정 PIN 영구 저장(`63ba144`) | `field_v4` `field_val 8/8`, 밝기 반사실 `8/8`, `glass_only 6/47`; 대시보드 `11/11`·`colcon test 18/18`, 클릭 투영 오차 `0.06 mm`, PIN `0600` 영구 유지 |
 | `2026-12-28 (오후 2)` | `legionpc` | `PET (ID 0, R=1.571 m)` `1–9`차 시행 및 정지 `FC16(275..283)` 단일 원자 패킷 ACK 검증 | `T6`(`J6=+90° + 280/550 mA`) 걸림 해소 확정; `T7` 약 `10 cm` 부족; `T8` `drl_lag 70.1 ms` 수직 낙하; 정지 `FC16` `fw=15` `fc16_ok=1`(`250→650 mA`); `T9` `P_START` `650 mA` 선가압 이탈 확정 |
+| `2026-12-28 (오후 3)` | 개발 환경 | 불규칙 PET·일반쓰레기 물성 인지 타당성·선가압·탄도 감사 | `drl.py` 선가압 상한 노출 약 `0.64–0.74 s` 추정, `read_words(284,8)` 약 `0.92 s` 간격; `R=1.571 m` 기준 `k=0.35 /m` 해 존재(`vs=0.7302`) vs `k=0.90 /m` 최대 설정 `167 mm` 부족 → 초고항력 품목 제외 근거 확정 |
 | `2026-12-30` | 개발 환경 | 비전 `mask_full` + 그리퍼 능동 촉진(쪼물딱) 물성 인지 계획 반영(`0c2a609`) | `PLAN.md` 4.5절 및 `TODOs.md` Phase 3.5(Step 0–2) 추가 |
 | `2026-12-31` | 개발 환경 | `FC16(275..283)` 단일 패킷 원자 릴리즈 분리·심도/저전류 파지 반영(`d264e90`); 액체 잔류·젖은 시편·팔 토크 차분 검사 제외(`d3c6969`) | CLI 수동 `grasp_z_override` `135–260 mm`, 자동 `z_top + 110 mm` → `140–260 mm` 클램프, 대시보드 수동 `145–260 mm`, `220 mA` 이하 대기 `3.8 s`; 단위 테스트 `43/43` 통과(현장 PC 동기화·재빌드·재시험 대기); 건조 시편 `12`종 키트 확정 |
+| `2026-12-31 (후속)` | GCE · `home` PC WSL2 | `mask_geometry.py`·`physical_prior.py`·`evaluate_k_drag_envelope`·대시보드 스칼라 연동 구현 및 보정(`4cbc9a2`), 중간발표 샘플 PDF 추가(`3b00cc5`) | GCE 5개 스위트 `55 passed`, D455F 8장 ONNX(`can 5/5 OK`, 유캡 `pet 10/10`, `pet 12/12 NEEDS_PALPATION`); `home` PC ROCm `val 332`장 1–3차 `in_mask 100%`·비-`pet` 캡 `0%`·`other` 5유형 분포 확인 ([상세 기록](../records/bench/vision-material-prior-and-palpation-design-2026-12-31.md)) |
 
 ### 4.2 모델 성능 변천 요약 (`YOLO11s-seg` / 베이스라인)
 
@@ -201,6 +204,7 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 | `PoC-PKG-01` (`REQ-SYS-002, 003` / `TC-SYS-002-01` 별도 검증) | 기능 단위 ROS 2 패키지 분리(`e0509_bringup` + `sort_*`) 및 `colcon build`/`test` | `6`개 패키지 구현, 비순환 의존, 단일 변환 경계 | `4/6` 패키지 완료(`15144c9`: `colcon build 2.41 s`, `17/17`; `63ba144`: `18/18`). `d264e90` 현장 PC 동기화·재빌드·재시험 및 `sort_interfaces`·`sort_mocks` 대기 | **PARTIAL (`4/6` 완료 / `d264e90` 동기화·재빌드·재시험·`2/6` PENDING)** |
 | `PoC-SIM-01` (`REQ-PLN-005`, `REQ-SIM-001–004`, `REQ-POL-001–003` / `TC-SIM-001-01`) | 2차 항력 RK4 ODE 6속도 회귀 · MuJoCo MJX 6-DOF DR · `CEM→PPO` 잔차 정책 | 속도 오차 `≤ 1e-3 m/s`, 위치 오차 `≤ 1 mm`, 학습–배포 차 `≤ 1e-4` | `sort_motion.core.ballistics` RK4 ODE `6`개 기준 속도 회귀 통과(`test_sort_motion.py`, 최대 오차 `< 4.21×10⁻⁶ m/s`). 위치 오차·전체 도달성 판정·MJX·잔차 정책·배포 동치 미구현·미검증 | **PARTIAL (RK4 ODE 6속도 회귀 PASS / MJX·잔차 정책·배포 동치 PENDING)** (`SPEC-400`, `410`) |
 | `PoC-E2E-01` (`REQ-VRF-004, 005, 007–010`, `REQ-ADP-001–003`, `REQ-REC-003–007` / `TC-VRF-007-01`) | 3통 임의 이동·6순열 맞교환 · 동적 `VERIFY` · `10–30`회 편향 적응 통합 E2E | 판정률·성공률·`WRONG_BIN`·결측 구간 집계 | 미구현 · 미검증 | **PENDING** (`SPEC-300`, `410`, `500`) |
+| `PoC-MAT-01` (`UR-07`, `PLAN.md` 4.5) | 비전 `mask_geometry` · `physical_prior` · `evaluate_k_drag_envelope` 오프라인 및 대규모 검증 | `in_mask 100%`, 비-`pet` 캡 오탐 제거, 단위·현장·`val` 회귀 없음 | GCE `55/55`·D455F 8장 ONNX(`can 5/5 OK`, 유캡 `pet 10/10`, `pet 12/12 NEEDS_PALPATION`); `home` PC ROCm `val 332`장(`433` GT/`324` 예측) `in_mask 100%`, `can`/`other` `cap 0%`, `other` 5유형 분포, 예외 `0`건 (`24.79 s`). `workflows.py` 연동·실기 촉진 미진행 | **PARTIAL (오프라인 모듈 PASS / `workflows.py`·실기 PENDING)** / `4cbc9a2`, [상세 기록](../records/bench/vision-material-prior-and-palpation-design-2026-12-31.md) |
 
 ### 4.4 트러블슈팅 4단계 루프 (현상 → 원인 분석 → 해결 → 수치 개선)
 
@@ -215,12 +219,13 @@ D455F (341522302478)              E0509 + RH-P12-RN(A) 상주 DRL
 | `TS-07` | OpenCV `4.6.0` 크래시(`exit 139`) 및 마커 입구 변환 전치 오류 | `DetectorParameters()` 직접 호출 세그폴트, `marker_to_mouth_T` 회전 전치 | `ArucoDetector` 분기(`DetectorParameters_create()`), 전치 수정 및 단위 테스트 | `10/10` 프레임 무오류 융합, `reproj 0.042–0.146 px` |
 | `TS-08` | `12/28` 구겨진 투명 PET(`#25 f25747`)를 `field_v2`가 `other 0.8633`으로 오분류 | `12/26` 어두운 비닐 과적합 및 `12/28` 조명 `1.54×` 상승(밝기-클래스 공변량) | 조명 급변 가드(`median diff > 18.0` 폴백) + 양방향 노출 증강 + `wb_paste` 50/50 밝기 정합(`field_v4`, `f756fc2`) | `field_val 8/8 (100%)`(`f103164 other 0.9233`, `f25747 pet 0.8754`), 밝기 반사실 `8/8`, `taco_test 0.4813`, `glass_only 6/47 (12.8%)` |
 | `TS-09` | `12/28` `PET` `1–9`차 릴리즈 걸림·수직 낙하(`drl_lag 70.1–90.2 ms`)·`P_START` 이탈 | `J6=-90°`에서 굵은 어깨부 턱 걸림, `vel_scale` 상승 시 지연으로 하향 방출(`elev -20.8°`부터 `-43.1°`), `drl.py`의 `amovej` 전 `650 mA` 선가압(`T9` 현장 확정) | `T6`에서 `J6=+90°`로 걸림 해소 관측(현행 `long` 기본값 `−90°`, `c45` `+90°`), 정지 `FC16(275..283)` ACK 검증, `d264e90` 원자 `FC16` 분리 + CLI 수동 `135–260 mm`·자동 `z_top + 110 mm`(`140–260 mm` 클램프)·대시보드 수동 `145–260 mm` + `220 mA` 이하 대기 `3.8 s` | `T6` 걸림 해소 관측(PET 입수 미확인); 정지 `FC16` `250→650 mA` `fc16_ok=1`; `d264e90` 단위 테스트 `43/43` 통과(실기 `pet_t10` 대기) |
+| `TS-10` | `mask_geometry`·`physical_prior` 검증 중 인쇄 캔 오분류, CPU 경합(`83.2 ms`), `home` PC 1차 `in_mask` 이탈·비-`pet` 캡 오탐·`wrinkle` 과민, PET `R=1.35 m` `OUT_OF_ENVELOPE` 조기 탈락 | 캔 인쇄 로고의 높은 Sobel 기울기, 전체 프레임 `1280×800` 연산, `RETR_EXTERNAL` 구멍·반올림 경계, 비-`pet` 캡 미억제, `WRINKLE_HIGH_THRESH=0.22` 과민, `worst_case_reachable`(`k_hi`)로 `needs_palpation_narrowing` 제한 | 캔 `solidity` 단독 판정, ROI 크롭(`pad=10`), `safe_fg` 내부 재검증, `cap_blob_hint` `pet` 전용+`0.60`, `WRINKLE_HIGH_THRESH=0.50`, `plan_nom.feasible` 시 `NEEDS_PALPATION` 분기(`4cbc9a2`) | 지연 `83.2→24.46 ms`, `in_mask 323/324→324/324 (100%)`, `can`/`other` 캡 오탐 `33.6–50.7%→0%`, `other` `COMPACT/CRUMPLED` 균형화(`52.8%/47.2%`), PET `12/12 NEEDS_PALPATION`, `55/55` 통과 |
 
 ### 4.5 잔여 과제 및 리스크 관리 (Next Steps)
 
 - [ ] **`d264e90` 현장 PC 동기화 및 `PET` 실기 검증:** `legionpc` 동기화·재빌드·`colcon test`, 부하 중 `FC16(275..283)` 개방 검증 및 `pet_t10` 실물 투척, `WHIP-LONG-Y` / `WHIP-C45-E5` 반복 `5–10`회 성공률·`drl_lag` 지터 저감 확인
 - [ ] **문서 · 스키마 정합화:** `SPEC-300` v0.4 3클래스(`pet/can/other`) 정식 통일 및 실측 `thresholds-v1.yaml` · 5프레임 다수결 동결(유리병 `glass_only 6/47 = 12.8%` 오검출 대응 및 전체 OOD 보류율 측정 포함)
 - [ ] **Hand-Eye 잔여 보정 완료:** `cal/2026-12-21-handeye-341522302478/` 내 `depth_camera.json`, `T_color_depth.json`, 활성 `Min-Z`, 작업대 2높이 `20`점 TCP 접촉 `validation.md`, `apriltag_ros` 동치 시험, `T_marker_mouth_id{0,1,2}.json` 및 `SHA256SUMS` 재동결(마커 `min_edge_px ≥ 70 px` 조건 검증 포함)
-- [ ] **Phase 3.5 비전·그리퍼 능동 촉진(쪼물딱) Step 0–2:** `flange_serial_read` 지연 벤치·`Tick mod 32768` 정정, 10구간 양방향 `w(p)`·`z(p)` 및 빈손 `I_empty` 계측, `mask_geometry.py`, `render_palpate_drl`, `palpation.py`, 건조 `12`종 키트·동기 `τ_g` 실측 및 대시보드 물성 카드 연동
+- [ ] **Phase 3.5 비전·그리퍼 능동 촉진(쪼물딱) Step 0–2:** `mask_geometry.py`·`physical_prior.py`·`evaluate_k_drag_envelope` 오프라인 완료(`4cbc9a2`). 잔여: `workflows.py` 단축 yaw·포락선 연동, D455F 고정 거리 `other` 실물 임계값 보정, `flange_serial_read` 지연 벤치·`Tick mod 32768` 정정, 10구간 양방향 `w(p)`·`z(p)` 및 빈손 `I_empty` 계측, `render_palpate_drl`, `palpation.py`, 건조 `12`종 키트·동기 `τ_g` 실측 및 대시보드 물성 카드 연동
 - [ ] **대시보드 · 원격 실구동 검증:** 현장 입회 하 실물 카메라 클릭 투척·**웹 STOP 요청**(물리 비상정지와 별도) 지연 검증, `OTHER (ID 2)` 통 `scan-bin`/`stage-a` 보정 완료, 교차 PC 재기동 직후 경고 알람 `3014` 문구 확인
 - [ ] **통합 ROS 2 · RL · E2E 평가:** `sort_interfaces` · `sort_mocks` 구현, 기존 RK4 ODE와 `sim/mujoco_throw/` MuJoCo(MJX) 연동 및 잔차 RL(`CEM→PPO`), 동적 `VERIFY`, `10–30`회 이진 편향 적응 및 3통 임의 이동·6순열 맞교환 최종 E2E 평가 수행
