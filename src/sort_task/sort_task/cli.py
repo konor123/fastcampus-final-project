@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from sort_motion.core.limits import DEFAULT_NS, GRASP_CURRENT_MA, OPEN_BOOST_MA
+from sort_motion.core.limits import DEFAULT_NS, GRASP_CURRENT_MA, OPEN_BOOST_MA, THROW_PROFILES
 from sort_perception.adapters.dashboard_source import DEFAULT_PIN_FILE
 from sort_perception.core.calibration import find_default_cal_dir
 from sort_perception.core.can_locator import NOMINAL_CAN_HEIGHT_MM
@@ -34,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--mouth-dz-m", type=float, default=-0.125)
     p_scan.add_argument("--k-drag", type=float, default=0.18)
     p_scan.add_argument("--tau-lead-s", type=float, default=0.305)
-    p_scan.add_argument("--profile", choices=("auto", "c45", "long"), default="auto")
+    p_scan.add_argument("--profile", choices=THROW_PROFILES, default="auto")
     p_scan.add_argument("--v-eff", type=float, default=1.0)
     p_scan.add_argument("--target-tag-id", type=int, default=None)
     p_scan.add_argument("--out-json", type=Path, default=DEFAULT_SCAN_JSON)
@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sa.add_argument("--mouth-dz-m", type=float, default=None)
     p_sa.add_argument("--k-drag", type=float, default=0.18)
     p_sa.add_argument("--tau-lead-s", type=float, default=0.305)
-    p_sa.add_argument("--profile", choices=("auto", "c45", "long"), default="auto")
+    p_sa.add_argument("--profile", choices=THROW_PROFILES, default="auto")
     p_sa.add_argument("--tau-gripper-s", type=float, default=0.255)
     p_sa.add_argument("--v-eff", type=float, default=1.0)
     p_sa.add_argument("--out-json", type=Path, default=DEFAULT_STAGE_A_JSON)

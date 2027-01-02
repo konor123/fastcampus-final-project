@@ -23,13 +23,11 @@ from sort_motion.adapters.executor import run_gripper_drl, run_whip_swing_drl
 from sort_motion.core.limits import (
     GRASP_TARGET_PULSE,
     HOME_POSJ,
-    LONG_MAX_VEL_SCALE,
-    LONG_MIN_VEL_SCALE,
     MAX_FLANGE_SPEED_MPS,
-    MAX_VEL_SCALE,
-    MIN_VEL_SCALE,
     OPEN_PULSE,
     TRANS_HOME_TO_Y,
+    is_long_profile,
+    vel_scale_range,
 )
 from sort_motion.core.planner import plan_whip_throw
 from sort_motion.core.profiles import long_vel_acc_for_scale, whip_vel_acc_for_scale
@@ -100,7 +98,7 @@ def _load_validated_stage_a(path: Path, expected_tag_id: int | None = None) -> t
 
 def _apply_plan_overrides(plan: dict[str, Any], args) -> dict[str, Any]:
     out = dict(plan)
-    vs_limit = LONG_MAX_VEL_SCALE if str(out.get("profile") or "c45") == "long" else MAX_VEL_SCALE
+    vs_limit = vel_scale_range(out.get("profile"))[1]
     if float(out["vel_scale"]) > vs_limit:
         raise RuntimeError(f"vel_scale 안전 상한 초과: {out['vel_scale']}")
     if args.trig_j5_override is not None:
@@ -109,9 +107,8 @@ def _apply_plan_overrides(plan: dict[str, Any], args) -> dict[str, Any]:
             raise RuntimeError(f"trig_j5_override 범위 오류: {trig} (-120..10 deg)")
         out["trig_j5_deg"] = trig
     if args.vel_scale_override is not None:
-        is_long = str(out.get("profile") or "c45") == "long"
-        vs_min = LONG_MIN_VEL_SCALE if is_long else MIN_VEL_SCALE
-        vs_max = LONG_MAX_VEL_SCALE if is_long else MAX_VEL_SCALE
+        is_long = is_long_profile(out.get("profile"))
+        vs_min, vs_max = vel_scale_range(out.get("profile"))
         vs_ov = float(args.vel_scale_override)
         if not (vs_min <= vs_ov <= vs_max):
             raise RuntimeError(f"vel_scale_override 범위 오류: {vs_ov} not in [{vs_min}, {vs_max}]")
@@ -323,7 +320,7 @@ def run_stage_a(args) -> int:
             write_joint_csv(csv_path, res["times_rel"], res["posj"])
 
             _emit_event("RETURN_HOME", "HOME 자세 복귀 중")
-            if plan.get("profile") == "long":
+            if is_long_profile(plan.get("profile")):
                 move_joint_settled(bot, rec, node, rclpy, wps["p_return_mid"], vel=20.0, acc=40.0)
             else:
                 move_joint_settled(bot, rec, node, rclpy, wps["p_pre_start"], vel=20.0, acc=40.0)
@@ -708,7 +705,7 @@ def run_pick_and_throw(args) -> int:
 
             _emit_event("POST_VERIFY", "투척 후 통·작업대 영상 확인 중")
             scan_pose = sa_doc["scan_pose_posj_deg"]
-            if plan.get("profile") == "long":
+            if is_long_profile(plan.get("profile")):
                 move_joint_settled(bot, rec, node, rclpy, wps["p_return_mid"], vel=20.0, acc=40.0)
             else:
                 move_joint_settled(bot, rec, node, rclpy, wps["p_pre_start"], vel=20.0, acc=40.0)

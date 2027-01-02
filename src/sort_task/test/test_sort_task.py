@@ -257,6 +257,14 @@ class TestSortTask(unittest.TestCase):
         self.assertEqual(a_xy.target_cls, "other")
         self.assertEqual(a_xy.target_xy_mm, [410.5, -20.0])
 
+    def test_robust_long_profiles_are_accepted(self) -> None:
+        for prof in ("long_late", "long_opt"):
+            self.assertEqual(cli.build_parser().parse_args(["stage-a", "--profile", prof]).profile, prof)
+            doc = {"ok": True, "tag_id": 1, "refined_plan": {"feasible": True, "profile": prof, "vel_scale": 0.80}}
+            self.assertTrue(guards.validate_stage_a_doc(doc, expected_tag_id=1)[0])
+            doc["refined_plan"]["vel_scale"] = 0.89
+            self.assertFalse(guards.validate_stage_a_doc(doc, expected_tag_id=1)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

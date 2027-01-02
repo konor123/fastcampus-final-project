@@ -5,11 +5,8 @@ import math
 from typing import Any
 
 from sort_motion.core.limits import (
-    LONG_MAX_VEL_SCALE,
-    LONG_MIN_VEL_SCALE,
     MAX_FLANGE_SPEED_MPS,
-    MAX_VEL_SCALE,
-    MIN_VEL_SCALE,
+    vel_scale_range,
 )
 from sort_motion.core.registers import DRL_IDLE_STATES, MARKER_OK, ROBOT_STATE_STANDBY
 
@@ -63,7 +60,7 @@ def validate_stage_a_doc(doc: Any, expected_tag_id: int | None = None) -> tuple[
     if not math.isfinite(vs):
         return False, "vel_scale 비유한값"
     profile = str(plan.get("profile") or "c45")
-    lo, hi = (LONG_MIN_VEL_SCALE, LONG_MAX_VEL_SCALE) if profile == "long" else (MIN_VEL_SCALE, MAX_VEL_SCALE)
+    lo, hi = vel_scale_range(profile)
     if not (lo <= vs <= hi):
         return False, f"vel_scale 범위 오류 ({vs:.4f} not in [{lo}, {hi}])"
     return True, "ok"

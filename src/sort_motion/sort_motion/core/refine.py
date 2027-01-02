@@ -13,9 +13,10 @@ from sort_motion.core.limits import (
     LONG_COM_Z_OFFSET_M,
     LONG_MAX_VEL_SCALE,
     LONG_MIN_VEL_SCALE,
-    LONG_T_REF_88_S,
     MAX_VEL_SCALE,
     WHIP_T_REF_76_S,
+    is_long_profile,
+    long_t_ref_88_s,
 )
 from sort_motion.core.planner import plan_whip_long_throw, plan_whip_throw
 from sort_motion.core.profiles import long_state_at_u, whip_state_at_u
@@ -92,12 +93,12 @@ def refine_plan_from_stage_a(
 ) -> dict[str, Any]:
     """Use measured Stage A 100 Hz motion and DRL trigger lag to refine Stage B plan."""
     prof = str(plan.get("profile") or "c45")
-    offset_m = float(plan.get("com_z_offset_m", LONG_COM_Z_OFFSET_M if prof == "long" else DEFAULT_TCP_Z_OFFSET_M))
+    offset_m = float(plan.get("com_z_offset_m", LONG_COM_Z_OFFSET_M if is_long_profile(prof) else DEFAULT_TCP_Z_OFFSET_M))
     ana = analyze_whip_csv_run(
         stage_a_times, stage_a_posj, float(plan["trig_j5_deg"]), q_fire_j5_drl, tcp_z_offset_m=offset_m
     )
     vs_a = float(plan["vel_scale"])
-    if prof == "long":
+    if is_long_profile(prof):
         T_ref_meas = ana["T_move_s"] * (vs_a / LONG_MAX_VEL_SCALE)
     else:
         T_ref_meas = ana["T_move_s"] * (vs_a / MAX_VEL_SCALE)
@@ -119,9 +120,16 @@ def refine_plan_from_stage_a(
     drl_lag_eff = float(np.clip(ana["drl_lag_s"], 0.0, 0.15))
     tau_lead_eff = drl_lag_eff + float(tau_gripper_s)
 
-    if prof == "long":
+    if is_long_profile(prof):
         ref_at_u = long_state_at_u(
-            u_act, vs_a, T_ref_88=LONG_T_REF_88_S, v_gain=1.0, com_z_offset_m=offset_m
+            u_act,
+            vs_a,
+            # The planner already scales speed with the measured time, so the new profiles compare at that time;
+            # "long" keeps its original reference.
+            T_ref_88=long_t_ref_88_s(prof) if prof == "long" else T_ref_meas,
+            v_gain=1.0,
+            com_z_offset_m=offset_m,
+            profile=prof,
         )
         v_gain_meas = float(np.clip(v_act / max(ref_at_u["v_mps"], 0.1), 0.75, 1.30))
         refined = plan_whip_long_throw(
@@ -132,6 +140,7 @@ def refine_plan_from_stage_a(
             v_gain=v_gain_meas,
             com_z_offset_m=offset_m,
             v_eff=v_eff,
+            profile=prof,
         )
         if refined.get("feasible") and float(refined.get("v_flange_est_mps", 0.0)) >= 2.40:
             vs_lim = float(refined["vel_scale"]) * (2.39 / float(refined["v_flange_est_mps"]))
@@ -144,6 +153,7 @@ def refine_plan_from_stage_a(
                 v_gain=v_gain_meas,
                 com_z_offset_m=offset_m,
                 v_eff=v_eff,
+                profile=prof,
             )
     else:
         ref_at_u = whip_state_at_u(u_act, vs_a, T_ref_76=WHIP_T_REF_76_S, v_gain=1.0)
@@ -158,7 +168,7 @@ def refine_plan_from_stage_a(
         )
     refined["stage_a_measured"] = {
         "T_move_s": round(ana["T_move_s"], 4),
-        **({"T_ref_88_meas_s": round(T_ref_meas, 4)} if prof == "long" else {"T_ref_76_meas_s": round(T_ref_meas, 4)}),
+        **({"T_ref_88_meas_s": round(T_ref_meas, 4)} if is_long_profile(prof) else {"T_ref_76_meas_s": round(T_ref_meas, 4)}),
         "v_flange_peak_mps": round(ana["v_flange_peak_mps"], 3),
         "v_tcp_peak_mps": round(ana["v_tcp_peak_mps"], 3),
         "q_fire_j5_drl": q_fire_j5_drl,

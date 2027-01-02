@@ -24,3 +24,19 @@ cd sim/mujoco_throw
 - 물체 치수·질량·항력계수, 통 반발·마찰, 오차 크기는 `PLAN.md` 범위 안의 가정값이다.
 - 새 스윙도 같은 S-커브로 움직인다고 가정한다. 실기 전 빈손 스윙(Stage A)으로 확인해야 한다.
 - 탐색 범위는 검증된 `WHIP-LONG` 주변으로 제한했고, 플랜지 속도 2.38 m/s 이하와 현재 스윙 최대 가속도 이하를 지킨다. 자기충돌과 카메라 간섭은 검사하지 않는다.
+
+## 실제 투척 코드에서 쓰기
+`sort_motion` 계획기에 선택 옵션으로 들어 있다. `auto`, `c45`, `long`의 동작은 그대로다.
+
+| `--profile` | 내용 |
+|---|---|
+| `long_late` | `long`과 같은 경로. 통 위치마다 ±50 ms 릴리즈 오차에 가장 강한 릴리즈 위상과 속도를 고른다 |
+| `long_opt` | J2 20→62°, J3 −62→13°, J5 −119→11°로 경로도 바꾼다. 관절 가속도가 낮다 |
+
+두 옵션 모두 **실기 미검증**이다. 실물 투척 전에 현장에서 `long_late` → `long_opt` 순서로 `stage-a`(빈손, 팔이 고속으로 움직임)를 실행해 플랜지 속도와 이동 시간을 확인한다.
+
+```bash
+ros2 run sort_task marker_can_throw stage-a \
+  --scan-json /tmp/scan_y_result.json --profile long_late \
+  --k-drag 0.32 --v-eff 0.93 --tau-lead-s 0.310 --tau-gripper-s 0.280
+```

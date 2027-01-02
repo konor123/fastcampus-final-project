@@ -11,18 +11,21 @@ from sort_motion.core.limits import (
     DEFAULT_TCP_Z_OFFSET_M,
     J1_SECTOR_BOUNDS,
     LONG_COM_Z_OFFSET_M,
-    LONG_J5_END,
-    LONG_J5_START,
     LONG_MAX_VEL_SCALE,
     LONG_MIN_VEL_SCALE,
-    LONG_T_REF_88_S,
     LONG_U_REL,
+    LONG_WAYPOINTS_DEG,
     MAX_VEL_SCALE,
     MIN_VEL_SCALE,
+    ROBUST_RELEASE_ERR_S,
+    ROBUST_U_REL_RANGE,
+    THROW_PROFILES,
     WHIP_J5_GRID,
     WHIP_S_GRID,
     WHIP_T_REF_76_S,
     WHIP_U_GRID,
+    is_long_profile,
+    long_t_ref_88_s,
     validate_waypoints_deg,
 )
 from sort_motion.core.profiles import (
@@ -34,6 +37,59 @@ from sort_motion.core.profiles import (
 )
 
 
+def _search_robust_u_rel(
+    R_bin: float,
+    gz: float,
+    profile: str,
+    k_drag: float,
+    tau_lead_s: float,
+    vel_scale_min: float,
+    vel_scale_max: float,
+    T_ref_88: float,
+    v_gain: float,
+    com_z_offset_m: float,
+    v_eff: float,
+) -> tuple[float, float] | None:
+    """Release phase whose landing error stays smallest when separation is up to 50 ms early or late.
+
+    Returns (u_rel, worst landing error [m]), or None when no phase reaches the target."""
+
+    def _land(u: float, s: float) -> float | None:
+        st = long_state_at_u(u, s, T_ref_88=T_ref_88, v_gain=v_gain, com_z_offset_m=com_z_offset_m, profile=profile)
+        return simulate_landing_r(
+            st["r_m"], st["z_m"], st["v_mps"] * v_eff, math.radians(st["elev_deg"]), k_drag, gz, dt=0.002
+        )[0]
+
+    best: tuple[float, float] | None = None
+    for u in np.arange(ROBUST_U_REL_RANGE[0], ROBUST_U_REL_RANGE[1] + 1e-9, 0.01):
+        u = round(float(u), 3)
+        r_lo, r_hi = _land(u, vel_scale_min), _land(u, vel_scale_max)
+        if r_lo is None or r_hi is None or not (r_lo <= R_bin <= r_hi):
+            continue
+        lo, hi = vel_scale_min, vel_scale_max
+        for _ in range(14):
+            mid = 0.5 * (lo + hi)
+            r_mid = _land(u, mid)
+            if r_mid is not None and r_mid < R_bin:
+                lo = mid
+            else:
+                hi = mid
+        s = 0.5 * (lo + hi)
+        st = long_state_at_u(u, s, T_ref_88=T_ref_88, v_gain=v_gain, com_z_offset_m=com_z_offset_m, profile=profile)
+        u_fire = u - tau_lead_s / st["T_s"]
+        j5_s, j5_e = LONG_WAYPOINTS_DEG[profile][4:]
+        trig = j5_s + float(np.interp(u_fire, WHIP_U_GRID, WHIP_S_GRID)) * (j5_e - j5_s)
+        if st["v_fl_peak_mps"] > 2.38 or u_fire < 0.04 or trig < j5_s + 0.5:
+            continue
+        lands = [_land(u + e / st["T_s"], s) for e in ROBUST_RELEASE_ERR_S]
+        if any(r is None for r in lands):
+            continue
+        worst = max(abs(r - R_bin) for r in lands)
+        if best is None or worst < best[1]:
+            best = (u, worst)
+    return best
+
+
 def plan_whip_long_throw(
     g_xyz_m: list[float] | tuple[float, float, float] | np.ndarray,
     k_drag: float = 0.18,
@@ -41,10 +97,11 @@ def plan_whip_long_throw(
     vel_scale_min: float = LONG_MIN_VEL_SCALE,
     vel_scale_max: float = LONG_MAX_VEL_SCALE,
     j1_bounds: tuple[float, float] = J1_SECTOR_BOUNDS,
-    T_ref_88: float = LONG_T_REF_88_S,
+    T_ref_88: float | None = None,
     v_gain: float = 1.0,
     com_z_offset_m: float = LONG_COM_Z_OFFSET_M,
     v_eff: float = 1.0,
+    profile: str = "long",
 ) -> dict[str, Any]:
     gx, gy, gz = [float(v) for v in g_xyz_m]
     R_bin = math.hypot(gx, gy)
@@ -55,7 +112,7 @@ def plan_whip_long_throw(
         "j1_throw_deg": round(j1_throw, 3),
         "k_drag": float(k_drag),
         "tau_lead_s": float(tau_lead_s),
-        "profile": "long",
+        "profile": profile,
         "com_z_offset_m": float(com_z_offset_m),
         "v_eff": float(v_eff),
     }
@@ -66,10 +123,22 @@ def plan_whip_long_throw(
     if R_bin < 0.32:
         return {**infeasible, "detail": f"R_bin={R_bin:.3f} m < 0.32 m"}
 
+    T_ref_88 = long_t_ref_88_s(profile) if T_ref_88 is None else T_ref_88
+    j5_start, j5_end = LONG_WAYPOINTS_DEG[profile][4:]
     u_rel = LONG_U_REL
+    robust_info: dict[str, Any] = {}
+    if profile != "long":
+        found = _search_robust_u_rel(
+            R_bin, gz, profile, float(k_drag), float(tau_lead_s), float(vel_scale_min), float(vel_scale_max),
+            float(T_ref_88), float(v_gain), float(com_z_offset_m), float(v_eff),
+        )
+        if found is None:
+            return {**infeasible, "detail": f"R_bin={R_bin:.3f} m: no release phase within limits"}
+        u_rel = found[0]
+        robust_info = {"release_err_50ms_worst_mm": round(found[1] * 1000.0, 1)}
 
     def _land_at(s: float) -> tuple[dict[str, float], float | None, float | None, float | None]:
-        st = long_state_at_u(u_rel, s, T_ref_88=T_ref_88, v_gain=v_gain, com_z_offset_m=com_z_offset_m)
+        st = long_state_at_u(u_rel, s, T_ref_88=T_ref_88, v_gain=v_gain, com_z_offset_m=com_z_offset_m, profile=profile)
         r_pred, vz_pred, tf_pred = simulate_landing_r(
             st["r_m"], st["z_m"], st["v_mps"] * float(v_eff), math.radians(st["elev_deg"]), k_drag, gz
         )
@@ -99,19 +168,19 @@ def plan_whip_long_throw(
     u_fire = (st["dt_s"] - float(tau_lead_s)) / st["T_s"]
     if u_fire < 0.04:
         return {**infeasible, "detail": f"u_fire={u_fire:.3f} < 0.04"}
-    trig_j5 = LONG_J5_START + float(np.interp(u_fire, WHIP_U_GRID, WHIP_S_GRID)) * (LONG_J5_END - LONG_J5_START)
-    if not (-119.5 <= trig_j5 <= -20.0):
+    trig_j5 = j5_start + float(np.interp(u_fire, WHIP_U_GRID, WHIP_S_GRID)) * (j5_end - j5_start)
+    if not (j5_start + 0.5 <= trig_j5 <= -20.0):
         return {**infeasible, "detail": f"trig_j5_deg={trig_j5:.2f} out of range"}
 
     vel_dps, acc_dps2 = long_vel_acc_for_scale(vs)
-    wps = build_whip_waypoints(j1_throw, profile="long")
+    wps = build_whip_waypoints(j1_throw, profile=profile)
     validate_waypoints_deg(list(wps.values()))
 
     return {
         **base_info,
         "feasible": True,
         "reason": "OK",
-        "mode": "long_y",
+        "mode": "long_y" if profile == "long" else profile,
         "vel_scale": round(vs, 4),
         "vel_dps": vel_dps,
         "acc_dps2": acc_dps2,
@@ -131,6 +200,7 @@ def plan_whip_long_throw(
         "v_flange_est_mps": round(float(st["v_fl_peak_mps"]), 3),
         "T_ref_88_s": round(float(T_ref_88), 4),
         "v_gain": round(float(v_gain), 4),
+        **robust_info,
     }
 
 
@@ -282,13 +352,13 @@ def plan_whip_throw(
     com_z_offset_m: float = LONG_COM_Z_OFFSET_M,
     v_eff: float = 1.0,
 ) -> dict[str, Any]:
-    if profile not in ("auto", "c45", "long"):
+    if profile not in THROW_PROFILES:
         raise ValueError(f"지원하지 않는 profile: {profile!r}")
-    if profile == "long":
+    if is_long_profile(profile):
         return plan_whip_long_throw(
             g_xyz_m, k_drag=k_drag, tau_lead_s=tau_lead_s,
             j1_bounds=j1_bounds, v_gain=v_gain, com_z_offset_m=com_z_offset_m,
-            v_eff=v_eff,
+            v_eff=v_eff, profile=profile,
         )
     c45 = plan_whip_c45_throw(
         g_xyz_m, k_drag=k_drag, tau_lead_s=tau_lead_s,

@@ -73,6 +73,7 @@ SORT_MIN_VEL_SCALE = 0.22
 SORT_MAX_VEL_SCALE = 0.76
 SORT_LONG_MIN_VEL_SCALE = 0.45
 SORT_LONG_MAX_VEL_SCALE = 0.88
+SORT_LONG_PROFILES = ("long", "long_late", "long_opt")
 
 
 def _read_safe_json(path: Path) -> dict[str, Any] | None:
@@ -118,7 +119,7 @@ def _parse_iso_ts(raw: Any) -> float | None:
 
 
 def _validate_vel_scale_for_profile(val: float, profile: str) -> None:
-    lo, hi = (SORT_LONG_MIN_VEL_SCALE, SORT_LONG_MAX_VEL_SCALE) if profile == "long" else (SORT_MIN_VEL_SCALE, SORT_MAX_VEL_SCALE)
+    lo, hi = (SORT_LONG_MIN_VEL_SCALE, SORT_LONG_MAX_VEL_SCALE) if profile in SORT_LONG_PROFILES else (SORT_MIN_VEL_SCALE, SORT_MAX_VEL_SCALE)
     if not math.isfinite(val) or not (lo <= val <= hi):
         raise BridgeError(400, "vel_scale_range", f"vel_scale({val})가 {profile} 범위 [{lo}, {hi}] 밖입니다.")
 
@@ -431,7 +432,7 @@ class BaseRobotBackend:
                     plan = sa_doc.get("refined_plan") or {}
                     vs = float(plan.get("vel_scale"))
                     prof = str(plan.get("profile") or "c45")
-                    lo, hi = (SORT_LONG_MIN_VEL_SCALE, SORT_LONG_MAX_VEL_SCALE) if prof == "long" else (SORT_MIN_VEL_SCALE, SORT_MAX_VEL_SCALE)
+                    lo, hi = (SORT_LONG_MIN_VEL_SCALE, SORT_LONG_MAX_VEL_SCALE) if prof in SORT_LONG_PROFILES else (SORT_MIN_VEL_SCALE, SORT_MAX_VEL_SCALE)
                     if sa_doc.get("ok") and doc_tid == tag_id and plan.get("feasible") and math.isfinite(vs) and lo <= vs <= hi:
                         sa_ready = True
                         sa_ts = sa_doc.get("ts")
@@ -586,8 +587,8 @@ class BaseRobotBackend:
             if bin_cls not in CLASS_TAG_IDS:
                 raise BridgeError(400, "invalid_bin_cls", "bin_cls는 pet/can/other 중 하나여야 합니다.")
             profile = str(payload.get("profile") or ("long" if bin_cls in ("can", "pet") else "auto")).strip().lower()
-            if profile not in ("auto", "c45", "long"):
-                raise BridgeError(400, "invalid_profile", "profile은 auto/c45/long 중 하나여야 합니다.")
+            if profile not in ("auto", "c45", *SORT_LONG_PROFILES):
+                raise BridgeError(400, "invalid_profile", "profile은 auto/c45/long/long_late/long_opt 중 하나여야 합니다.")
             default_k_drag = 0.32 if bin_cls == "can" else (0.25 if bin_cls == "pet" else 0.25)
             default_v_eff = 0.93 if bin_cls == "can" else 0.96
             default_tau_lead = 0.310 if bin_cls == "can" else 0.305

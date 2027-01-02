@@ -9,15 +9,9 @@ import numpy as np
 from sort_motion.core.kinematics import fk_e0509
 from sort_motion.core.limits import (
     LONG_COM_Z_OFFSET_M,
-    LONG_J2_END,
-    LONG_J2_START,
-    LONG_J3_END,
-    LONG_J3_START,
-    LONG_J5_END,
-    LONG_J5_START,
     LONG_J6_DEG,
     LONG_MAX_VEL_SCALE,
-    LONG_T_REF_88_S,
+    LONG_WAYPOINTS_DEG,
     MAX_VEL_SCALE,
     WHIP_J5_GRID,
     WHIP_R_GRID,
@@ -27,6 +21,8 @@ from sort_motion.core.limits import (
     WHIP_VY_GRID,
     WHIP_VZ_GRID,
     WHIP_Z_GRID,
+    is_long_profile,
+    long_t_ref_88_s,
 )
 
 
@@ -86,12 +82,13 @@ def whip_vel_acc_for_scale(vel_scale: float) -> tuple[list[float], list[float]]:
 
 def build_whip_waypoints(j1_throw_deg: float, profile: str = "c45") -> dict[str, list[float]]:
     j1 = float(j1_throw_deg)
-    if profile == "long":
+    if is_long_profile(profile):
+        j2_s, j2_e, j3_s, j3_e, j5_s, j5_e = LONG_WAYPOINTS_DEG[profile]
         return {
             "p_mid_trans": [round(0.5 * j1, 3), -5.0, 30.0, 0.0, 10.0, -45.0],
             "p_pre_start": [round(j1, 3), 10.0, -30.0, 0.0, -80.0, -90.0],
-            "p_start": [round(j1, 3), 20.0, -60.0, 0.0, -120.0, -90.0],
-            "p_end": [round(j1, 3), 55.0, 10.0, 0.0, 10.0, -90.0],
+            "p_start": [round(j1, 3), j2_s, j3_s, 0.0, j5_s, LONG_J6_DEG],
+            "p_end": [round(j1, 3), j2_e, j3_e, 0.0, j5_e, LONG_J6_DEG],
             "p_return_mid": [round(j1, 3), 15.0, 30.0, 0.0, 10.0, -45.0],
         }
     if profile != "c45":
@@ -105,16 +102,17 @@ def build_whip_waypoints(j1_throw_deg: float, profile: str = "c45") -> dict[str,
 
 
 @functools.lru_cache(maxsize=64)
-def _long_pos_curve(tcp_z_offset_m: float) -> np.ndarray:
+def _long_pos_curve(tcp_z_offset_m: float, profile: str = "long") -> np.ndarray:
+    j2_s, j2_e, j3_s, j3_e, j5_s, j5_e = LONG_WAYPOINTS_DEG[profile]
     pos = np.array(
         [
             fk_e0509(
                 [
                     0.0,
-                    LONG_J2_START + s * (LONG_J2_END - LONG_J2_START),
-                    LONG_J3_START + s * (LONG_J3_END - LONG_J3_START),
+                    j2_s + s * (j2_e - j2_s),
+                    j3_s + s * (j3_e - j3_s),
                     0.0,
-                    LONG_J5_START + s * (LONG_J5_END - LONG_J5_START),
+                    j5_s + s * (j5_e - j5_s),
                     LONG_J6_DEG,
                 ],
                 tcp_z_offset_m=float(tcp_z_offset_m),
@@ -128,9 +126,11 @@ def _long_pos_curve(tcp_z_offset_m: float) -> np.ndarray:
 
 
 @functools.lru_cache(maxsize=64)
-def _long_vel_curve(T_s: float, v_gain: float, com_z_offset_m: float) -> tuple[np.ndarray, np.ndarray, float]:
-    pos_com = _long_pos_curve(float(com_z_offset_m))
-    pos_fl = _long_pos_curve(0.0)
+def _long_vel_curve(
+    T_s: float, v_gain: float, com_z_offset_m: float, profile: str = "long"
+) -> tuple[np.ndarray, np.ndarray, float]:
+    pos_com = _long_pos_curve(float(com_z_offset_m), profile)
+    pos_fl = _long_pos_curve(0.0, profile)
     vel_com = np.gradient(pos_com, WHIP_U_GRID * float(T_s), axis=0) * float(v_gain)
     vel_com.flags.writeable = False
     vel_fl = np.gradient(pos_fl, WHIP_U_GRID * float(T_s), axis=0)
@@ -141,20 +141,23 @@ def _long_vel_curve(T_s: float, v_gain: float, com_z_offset_m: float) -> tuple[n
 def long_state_at_u(
     u: float,
     vel_scale: float,
-    T_ref_88: float = LONG_T_REF_88_S,
+    T_ref_88: float | None = None,
     v_gain: float = 1.0,
     com_z_offset_m: float = LONG_COM_Z_OFFSET_M,
+    profile: str = "long",
 ) -> dict[str, float]:
     uc = float(np.clip(u, 0.0, 1.0))
+    T_ref_88 = long_t_ref_88_s(profile) if T_ref_88 is None else T_ref_88
+    j5_s, j5_e = LONG_WAYPOINTS_DEG[profile][4:]
     T_s = float(T_ref_88) * (LONG_MAX_VEL_SCALE / float(vel_scale))
-    vel_com, pos_com, v_fl_peak = _long_vel_curve(float(T_s), float(v_gain), float(com_z_offset_m))
+    vel_com, pos_com, v_fl_peak = _long_vel_curve(float(T_s), float(v_gain), float(com_z_offset_m), profile)
     r_m = float(np.interp(uc, WHIP_U_GRID, pos_com[:, 0]))
     z_m = float(np.interp(uc, WHIP_U_GRID, pos_com[:, 2]))
     vr = float(np.interp(uc, WHIP_U_GRID, vel_com[:, 0]))
     vz = float(np.interp(uc, WHIP_U_GRID, vel_com[:, 2]))
     v_mag = math.hypot(vr, vz)
     elev_deg = math.degrees(math.atan2(vz, vr)) if v_mag > 1e-6 else 0.0
-    j5 = float(LONG_J5_START + float(np.interp(uc, WHIP_U_GRID, WHIP_S_GRID)) * (LONG_J5_END - LONG_J5_START))
+    j5 = float(j5_s + float(np.interp(uc, WHIP_U_GRID, WHIP_S_GRID)) * (j5_e - j5_s))
     return {
         "u": uc,
         "dt_s": uc * T_s,

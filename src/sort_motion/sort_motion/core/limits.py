@@ -85,6 +85,38 @@ LONG_J5_START, LONG_J5_END = -120.0, 10.0
 LONG_J6_DEG = -90.0
 LONG_U_REL = 0.550
 
+# WHIP-LONG family: (J2 start, end, J3 start, end, J5 start, end) in deg. All share J6, the S-curve and vel_scale range.
+# long_late: same path as long, release phase chosen per target to tolerate +-50 ms release error.
+# long_opt: smoother path from sim/mujoco_throw, same release-phase search. Not yet run on the robot.
+LONG_WAYPOINTS_DEG = {
+    "long": (LONG_J2_START, LONG_J2_END, LONG_J3_START, LONG_J3_END, LONG_J5_START, LONG_J5_END),
+    "long_late": (LONG_J2_START, LONG_J2_END, LONG_J3_START, LONG_J3_END, LONG_J5_START, LONG_J5_END),
+    "long_opt": (20.0, 62.0, -62.0, 13.0, -119.0, 11.0),
+}
+LONG_PROFILES = tuple(LONG_WAYPOINTS_DEG)
+THROW_PROFILES = ("auto", "c45", *LONG_PROFILES)
+ROBUST_RELEASE_ERR_S = (-0.050, -0.025, 0.025, 0.050)
+ROBUST_U_REL_RANGE = (0.50, 0.72)
+
+
+def is_long_profile(profile: str | None) -> bool:
+    return str(profile) in LONG_WAYPOINTS_DEG
+
+
+def vel_scale_range(profile: str | None) -> tuple[float, float]:
+    if is_long_profile(profile):
+        return LONG_MIN_VEL_SCALE, LONG_MAX_VEL_SCALE
+    return MIN_VEL_SCALE, MAX_VEL_SCALE
+
+
+def long_t_ref_88_s(profile: str = "long") -> float:
+    """Expected move time at vel_scale 0.88: J5 sets the time (amplitude / v + v / a), scaled to the measured long swing."""
+    def _rel(name: str) -> float:
+        wp = LONG_WAYPOINTS_DEG[name]
+        return (wp[5] - wp[4]) / E0509_MAX_VEL_DPS[4] + E0509_MAX_VEL_DPS[4] * LONG_MAX_VEL_SCALE / E0509_DEFAULT_ACC_DPS2[4]
+
+    return LONG_T_REF_88_S * (_rel(profile) / _rel("long"))
+
 _WHIP_S_GRID = (WHIP_J5_GRID - (-95.0)) / 85.0
 _WHIP_S_GRID[0] = 0.0
 _WHIP_S_GRID[-1] = 1.0
