@@ -1,0 +1,80 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>투척 테스트 기록</title>
+<meta name="claude:search" content="로봇 팔이 페트병을 통에 던지는 시험의 기록. 시험마다 바꾼 것, 측정값, 결과, 다음 결정을 표와 그래프로 보여 준다. 시험 이력, 실험 노트, 테스트 히스토리.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#191919);--ink:light-dark(#191919,#efefef);--sub:light-dark(#666,#9c9c9c);--line:light-dark(#e7e7e7,#303030);--axis:light-dark(#c2c2c2,#474747);--a:light-dark(#257de0,#338ced);--b:light-dark(#f47230,#e76624);--band:light-dark(#0aac2322,#0aac2333);--head:#0b3f86}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip;word-break:keep-all;overflow-wrap:anywhere}
+.in{max-width:1120px;margin:auto;padding:0 20px}
+header{background:var(--head);color:#fff;padding:36px 0 0}
+h1{font-size:clamp(28px,4.6vw,44px);line-height:1.2;margin:0 0 12px;max-width:22em}
+header p{max-width:44em;margin:0 0 24px}
+header img{display:block;width:100%}
+figcaption{font-size:14px;padding:8px 0 14px;color:#dbe7f8}figure{margin:0}
+h2{font-size:24px;line-height:1.3;margin:48px 0 6px}.sub{color:var(--sub);margin:0 0 16px;max-width:46em}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:0 48px}
+.bar{display:grid;grid-template-columns:11em 1fr;gap:10px;align-items:center;font-size:14px;padding:5px 0}
+.bar div{display:flex;align-items:center;gap:8px;border-left:1px solid var(--axis);height:20px}
+.bar i{height:16px;background:var(--a);border-radius:0 4px 4px 0}
+svg{display:block;width:100%;height:300px}svg text{font-size:13px;fill:var(--sub)}svg .k{fill:var(--ink);font-weight:600}
+.key{display:flex;flex-wrap:wrap;gap:4px 20px;font-size:14px;margin:0 0 6px}.key i{display:inline-block;width:18px;height:3px;margin-right:7px;vertical-align:middle}
+#tip{min-height:1.6em;font-size:14px;color:var(--sub);margin:4px 0 0}
+ol{list-style:none;padding:0;margin:0}
+li{display:grid;grid-template-columns:9em 1fr;gap:4px 24px;border-top:1px solid var(--line);padding:18px 0}
+li h3{font-size:18px;margin:0}li time{color:var(--sub);font-size:14px}
+dl{display:grid;grid-template-columns:6.5em 1fr;gap:4px 12px;margin:8px 0 0}dt{color:var(--sub);font-size:14px}dd{margin:0}
+.tag{font-size:14px;font-weight:600;white-space:nowrap}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 14px 8px 0;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--sub);font-weight:400}
+.wide td{white-space:normal;vertical-align:top}
+footer.in{color:var(--sub);font-size:14px;padding:32px 20px 48px}
+@media(max-width:600px){li{grid-template-columns:1fr}.bar{grid-template-columns:8.5em 1fr}dl{grid-template-columns:1fr;gap:0}dt{margin-top:6px}.wide thead{display:none}.wide tr{display:block;padding:8px 0;border-bottom:1px solid var(--line)}.wide td{display:block;border:0;padding:2px 0}}
+</style></head><body>
+<header><div class="in"><h1 id="title"></h1><p id="lead"></p>
+<figure><img src="release.jpg" alt="두 번째 던지기에서 병이 손을 떠나는 세 장면"><figcaption>두 번째 던지기 영상. 여는 신호가 나갈 때, 0.10초 뒤, 0.17초 뒤. 병이 뚜껑 쪽부터 위로 빠져나온다.</figcaption></figure></div></header>
+<main class="in">
+<h2>그리퍼가 병을 놓기 전에 먼저 더 조였다</h2><p class="sub">팔을 세워 두고 병을 쥐었다 놓을 때 손가락 사이 간격(mm). 방식마다 다섯 번의 평균이고, 다섯 번의 차이는 선 굵기보다 작다.</p>
+<div class="key"><span><i style="background:var(--b)"></i>지금까지의 방식</span><span><i style="background:var(--a)"></i>고친 방식</span></div><svg id="grip" role="img" aria-label="여는 동안 손가락 사이 간격 그래프"></svg><p class="sub" id="gtip"></p>
+<div class="two">
+<section><h2>여는 신호가 매번 다르게 늦었다</h2><p class="sub">팔이 정해 둔 각도를 지난 뒤 그리퍼 신호가 나가기까지 걸린 시간(ms), 팔 각도를 읽어서 여는 방식의 시험 전부</p><div id="lag"></div></section>
+<section><h2>늦은 만큼 병이 멀리 떨어진다</h2><p class="sub">신호가 어긋난 시간에 따른 착지 거리. 세 번의 던지기와 영상에 맞춘 계산값이며 직접 잰 거리가 아니다.</p>
+<div class="key"><span><i style="background:var(--b)"></i>세 번째 설정</span><span><i style="background:var(--a)"></i>네 번째에 쓸 설정</span></div><svg id="curve" role="img" aria-label="신호 오차와 착지 거리 그래프"></svg><p id="tip"></p></section>
+</div>
+<h2>시험 순서와 판단</h2><p class="sub">시험마다 무엇을 바꿨고, 어떤 결과를 보고, 다음에 무엇을 하기로 했는지</p><ol id="list"></ol>
+<h2>측정값</h2><p class="sub">로봇이 남긴 기록에서 계산한 값. 속도는 손목 끝(플랜지)의 최고 속도다.</p><div class="scroll"><table><thead><tr><th>시각</th><th>시험</th><th>계획 속도</th><th>실제 속도</th><th>스윙 시간</th><th>신호 지연</th><th>신호 때 J5</th><th>기록 파일</th></tr></thead><tbody id="rows"></tbody></table></div>
+<h2>앞으로 비교할 것</h2><p class="sub">한 번에 하나만 바꾼다. 아래 시험은 아직 하지 않았다.</p><table class="wide"><thead><tr><th>시험</th><th>바꾸는 것</th><th>확인할 것</th></tr></thead><tbody id="next"></tbody></table>
+</main><footer class="in" id="foot"></footer>
+<script>{
+const D=/*DATA*/null,$=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const O={in:'● 통에 들어감',over:'▲ 통을 넘어감',short:'▼ 통 앞에 맞음',ok:'✓ 정상',unknown:'– 결과 미확인'};
+$('title').textContent=D.headline;$('lead').textContent=D.lead;$('foot').textContent=D.note;
+const j=D.tests.filter(t=>t.release==='joint'),m=Math.max(...j.map(t=>t.lag_ms));
+$('lag').innerHTML=j.map(t=>`<div class="bar" title="${esc(t.time)} ${esc(t.title)}: ${t.lag_ms} ms"><span>${esc(t.short||t.title)}</span><div><i style="width:${t.lag_ms/m*80}%"></i>${t.lag_ms}</div></div>`).join('');
+$('list').innerHTML=D.tests.map(t=>`<li><div><time>${esc(t.time)}</time><br><span class="tag">${O[t.outcome]||''}</span></div><div><h3>${esc(t.title)}</h3><dl><dt>바꾼 것</dt><dd>${esc(t.change)}</dd><dt>결과</dt><dd>${esc(t.result)}</dd><dt>판단</dt><dd>${esc(t.learned)}</dd></dl></div></li>`).join('');
+const u=(v,s)=>v==null?'':esc(v)+s;
+$('rows').innerHTML=D.tests.filter(t=>t.log).map(t=>`<tr><td>${esc(t.time)}</td><td>${esc(t.short||t.title)}</td><td>${u(t.speed_plan_mps,' m/s')}</td><td>${u(t.speed_mps,' m/s')}</td><td>${u(t.swing_s,' s')}</td><td>${u(t.lag_ms,' ms')}</td><td>${u(t.fire_j5_deg,'°')}</td><td>${esc(t.log)}</td></tr>`).join('');
+$('next').innerHTML=D.next.map(r=>'<tr>'+r.map(c=>`<td>${esc(c)}</td>`).join('')+'</tr>').join('');
+const svg=$('curve'),C=D.curves,bin=C.bin_m;let at=null;
+function draw(){const W=svg.clientWidth,H=300,L=44,R=12,T=14,B=40,x=d=>L+(d+50)/100*(W-L-R),y=r=>H-B-(r-.8)/1.4*(H-T-B),p=a=>a.map((q,i)=>(i?'L':'M')+x(q[0])+' '+y(q[1])).join('');
+let h='';for(const r of[.8,1.2,1.6,2,2.2].slice(0,4))h+=`<path d="M${L} ${y(r)}H${W-R}" stroke="var(--line)"/><text x="${L-8}" y="${y(r)+4}" text-anchor="end">${r.toFixed(1)}</text>`;
+h+=`<rect x="${L}" y="${y(bin+.125)}" width="${W-L-R}" height="${y(bin-.125)-y(bin+.125)}" fill="var(--band)"/><text class="k" x="${L+8}" y="${y(bin+.125)-6}">통 입구 (거리 m)</text>`;
+for(const d of[-50,-25,0,25,50])h+=`<text x="${x(d)}" y="${H-B+18}" text-anchor="${d==50?'end':'middle'}">${d>0?'+':''}${d}</text>`;
+h+=`<text x="${W-R}" y="${H-4}" text-anchor="end">신호가 어긋난 시간 (ms)</text>`;
+h+=`<path d="${p(C.joint)}" fill="none" stroke="var(--b)" stroke-width="2"/><path d="${p(C.timed)}" fill="none" stroke="var(--a)" stroke-width="2"/>`;
+if(at!=null)h+=`<path d="M${x(C.joint[at][0])} ${T}V${H-B}" stroke="var(--axis)"/>`+[['joint','--b'],['timed','--a']].map(([k,c])=>`<circle cx="${x(C[k][at][0])}" cy="${y(C[k][at][1])}" r="5" fill="var(${c})" stroke="var(--bg)" stroke-width="2"/>`).join('');
+svg.innerHTML=h;const i=at??C.joint.findIndex(q=>q[0]===20);$('tip').textContent=`${C.joint[i][0]>0?'+':''}${C.joint[i][0]} ms일 때: 세 번째 설정 ${C.joint[i][1].toFixed(2)} m, 네 번째 설정 ${C.timed[i][1].toFixed(2)} m`}
+const mv=e=>{const b=svg.getBoundingClientRect(),d=(e.clientX-b.left-44)/(b.width-56);at=Math.max(0,Math.min(C.joint.length-1,Math.round(d*(C.joint.length-1))));draw()};
+svg.addEventListener('pointermove',mv);svg.addEventListener('pointerdown',mv);svg.addEventListener('pointerleave',()=>{at=null;draw()});
+const gs=$('grip'),G=D.grip;let gi=null;
+function drawG(){const W=gs.clientWidth,H=300,L=44,R=12,T=14,B=40,x=t=>L+t/1600*(W-L-R),y=m=>H-B-(m-50)/60*(H-T-B);let h='';
+for(const m of[50,70,90,110])h+=`<path d="M${L} ${y(m)}H${W-R}" stroke="var(--line)"/><text x="${L-8}" y="${y(m)+4}" text-anchor="end">${m}</text>`;
+h+=`<path d="M${L} ${y(G.bottle_mm)}H${W-R}" stroke="var(--axis)"/><text class="k" x="${L+8}" y="${y(G.bottle_mm)-6}">병 폭 약 ${G.bottle_mm} mm</text>`;
+for(const t of[0,400,800,1200,1600])h+=`<text x="${x(t)}" y="${H-B+18}" text-anchor="${t==1600?'end':'middle'}">${t/1000}</text>`;
+h+=`<text x="${W-R}" y="${H-4}" text-anchor="end">기록을 시작한 뒤 시간 (초)</text>`;
+for(const[k,c]of[['old','--b'],['new','--a']])h+=`<path d="${G[k].map((q,i)=>(i?'L':'M')+x(q[0])+' '+y(q[1])).join('')}" fill="none" stroke="var(${c})" stroke-width="2"/>`+G[k].map((q,i)=>`<circle cx="${x(q[0])}" cy="${y(q[1])}" r="${i===gi?6:4}" fill="var(${c})" stroke="var(--bg)" stroke-width="2"/>`).join('');
+gs.innerHTML=h;const i=gi??1;$('gtip').textContent=`${(G.old[i][0]/1000).toFixed(2)}초: 지금까지의 방식 ${G.old[i][1]} mm, 고친 방식 ${G.new[i][1]} mm`}
+const gm=e=>{const b=gs.getBoundingClientRect(),t=(e.clientX-b.left-44)/(b.width-56)*1600;gi=G.old.reduce((a,q,i)=>Math.abs(q[0]-t)<Math.abs(G.old[a][0]-t)?i:a,0);drawG()};
+gs.addEventListener('pointermove',gm);gs.addEventListener('pointerdown',gm);gs.addEventListener('pointerleave',()=>{gi=null;drawG()});
+const ro=new ResizeObserver(()=>{draw();drawG()});ro.observe(svg);ro.observe(gs);
+}</script></body></html>
