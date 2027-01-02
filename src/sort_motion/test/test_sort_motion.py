@@ -267,6 +267,17 @@ class TestSortMotion(unittest.TestCase):
                     # a 5 % slower arm needs a 5 % higher vel_scale for the same throw
                     self.assertAlmostEqual(r["vel_scale"] / p["vel_scale"], slow, delta=0.06)
 
+    def test_timed_open_replaces_joint_polling(self):
+        args = ([90.0, 55.0, 10.0, 0.0, 10.0, 90.0], [120.0] * 6, [240.0] * 6, -65.0)
+        code = drl.render_whip_throw_drl(*args, open_delay_s=0.95)
+        ast.parse(code)
+        move, wait, send, poll = (code.index(s) for s in ("amovej(", "wait(0.950)", "flange_serial_write(open_frame)", "elapsed = 4.5\n"))
+        self.assertTrue(move < wait < send < poll)
+        self.assertIn("while elapsed < 4.5", code[poll:])  # skipped: elapsed is already 4.5
+        self.assertNotIn("wait(0.950)", drl.render_whip_throw_drl(*args))
+        with self.assertRaises(ValueError):
+            drl.render_whip_throw_drl(*args, open_delay_s=5.0)
+
     def test_drl_generators_exact_parity_and_guards(self) -> None:
         self.assertEqual(drl.DRL_MODBUS_HELPER, bench_common._DRL_MODBUS_HELPER)
         self.assertEqual(drl.render_read_config_drl(), bench_common.render_read_config_drl())

@@ -193,3 +193,8 @@ def long_vel_acc_for_scale(vel_scale: float) -> tuple[list[float], list[float]]:
         450.0,
     ]
     return vel, acc
+
+
+def flip_wrist(plan: dict) -> dict:
+    """Same swing with J6 turned by 180 deg: the jaws hold the bottle the other way round."""
+    return {**plan, "waypoints": {k: [*q[:5], -q[5]] for k, q in plan["waypoints"].items()}}

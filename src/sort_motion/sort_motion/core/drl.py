@@ -160,11 +160,17 @@ def render_whip_throw_drl(
     pre_close_pulse: int | None = None,
     pre_close_current_ma: int = GRASP_CURRENT_MA,
     read_timeout_s: float = READ_TIMEOUT_S,
+    open_delay_s: float | None = None,
 ) -> str:
-    """Zero-delay 2-loop DRL overhand whip throw without exit calls."""
+    """Zero-delay 2-loop DRL overhand whip throw without exit calls.
+
+    With open_delay_s the gripper opens that long after amovej instead of when J5 passes trig_j5_deg:
+    get_current_posj() is only fresh every 0..100 ms, which moves the release by as much."""
     validate_waypoints_deg([p_end])
     if not (-120.0 <= float(trig_j5_deg) <= 10.0):
         raise ValueError(f"trig_j5_deg 범위 오류: {trig_j5_deg}")
+    if open_delay_s is not None and not (0.05 <= float(open_delay_s) <= 3.0):
+        raise ValueError(f"open_delay_s 범위 오류: {open_delay_s}")
     if not (1 <= int(open_current_ma) <= 660):
         raise ValueError(f"open_current_ma 범위 오류: {open_current_ma}")
 
@@ -188,6 +194,22 @@ def render_whip_throw_drl(
             f"    wait(0.90)\n"
         )
     post_open_wait_s = 1.25 if int(open_current_ma) < 450 else 0.80
+    timed_open_block = ""
+    if open_delay_s is not None:
+        timed_open_block = f"""    wait({float(open_delay_s):.3f})
+    flange_serial_write(open_frame)
+    fired = 1
+    elapsed = 4.5
+    set_output_register_int(15, 101)
+    set_output_register_int(16, 1)
+    q = get_current_posj()
+    q_enc = int(round(q[4])) + 120
+    if q_enc < 0:
+        q_enc = 0
+    if q_enc > 240:
+        q_enc = 240
+    set_output_register_int(23, q_enc)
+"""
 
     code = f"""# WHIP-C45-E5 zero-delay 2-loop throw DRL (registers 15..23, +120 signed J5 offset).
 READ_TIMEOUT = {repr(float(read_timeout_s))}
@@ -224,7 +246,7 @@ if ok:
     set_output_register_int(15, 10)
     amovej(posj({pos_str}), vel=[{vel_str}], acc=[{acc_str}])
     elapsed = 0.0
-    while elapsed < 4.5:
+{timed_open_block}    while elapsed < 4.5:
         q = get_current_posj()
         if q[4] >= TRIG_J5:
             flange_serial_write(open_frame)

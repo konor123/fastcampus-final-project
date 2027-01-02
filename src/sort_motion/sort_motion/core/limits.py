@@ -87,11 +87,16 @@ LONG_U_REL = 0.550
 
 # WHIP-LONG family: (J2 start, end, J3 start, end, J5 start, end) in deg. All share J6, the S-curve and vel_scale range.
 # long_late: same path as long, release phase chosen per target to tolerate +-50 ms release error.
-# long_opt: smoother path from sim/mujoco_throw, same release-phase search. Not yet run on the robot.
+# long_opt: smoother path from sim/mujoco_throw, same release-phase search. Only empty swings so far.
+# long_push: the hand still pushes the object outwards while a release would land in the bin.
+# long_fast: short swing at twice the acceleration, so the hand still pushes hard when a release reaches a bin at 1.6 m.
+#   The planner knows neither its speed nor its acceleration: build it with bottle_throw.py fast-plan. Only empty swings so far (up to 92 %).
 LONG_WAYPOINTS_DEG = {
     "long": (LONG_J2_START, LONG_J2_END, LONG_J3_START, LONG_J3_END, LONG_J5_START, LONG_J5_END),
     "long_late": (LONG_J2_START, LONG_J2_END, LONG_J3_START, LONG_J3_END, LONG_J5_START, LONG_J5_END),
     "long_opt": (20.0, 62.0, -62.0, 13.0, -119.0, 11.0),
+    "long_push": (4.0, 10.0, -23.0, 88.0, -129.0, 34.0),
+    "long_fast": (-22.0, -0.7, 41.2, 103.6, -128.4, -35.0),
 }
 LONG_PROFILES = tuple(LONG_WAYPOINTS_DEG)
 THROW_PROFILES = ("auto", "c45", *LONG_PROFILES)
@@ -110,10 +115,11 @@ def vel_scale_range(profile: str | None) -> tuple[float, float]:
 
 
 def long_t_ref_88_s(profile: str = "long") -> float:
-    """Expected move time at vel_scale 0.88: J5 sets the time (amplitude / v + v / a), scaled to the measured long swing."""
+    """Expected move time at vel_scale 0.88: the slowest joint sets the time (amplitude / v + v / a), scaled to the measured long swing."""
     def _rel(name: str) -> float:
         wp = LONG_WAYPOINTS_DEG[name]
-        return (wp[5] - wp[4]) / E0509_MAX_VEL_DPS[4] + E0509_MAX_VEL_DPS[4] * LONG_MAX_VEL_SCALE / E0509_DEFAULT_ACC_DPS2[4]
+        amp = max((wp[2 * i + 1] - wp[2 * i]) / E0509_MAX_VEL_DPS[j] for i, j in enumerate((1, 2, 4)))
+        return amp + E0509_MAX_VEL_DPS[4] * LONG_MAX_VEL_SCALE / E0509_DEFAULT_ACC_DPS2[4]
 
     return LONG_T_REF_88_S * (_rel(profile) / _rel("long"))
 

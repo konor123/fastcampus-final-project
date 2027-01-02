@@ -87,6 +87,7 @@ def run_whip_swing_drl(
         open_current_ma=int(open_current_ma),
         pre_close_pulse=pre_close_pulse,
         pre_close_current_ma=int(grasp_current_ma),
+        open_delay_s=plan.get("open_delay_s"),
     )
     bot.write_reg_byte(15, 0)
     bot.write_reg_byte(16, 0)
@@ -100,12 +101,15 @@ def run_whip_swing_drl(
     marker = 0
     fired = 0
     q_fire_j5_drl = None
+    marker_times_s: dict[str, float] = {}
     deadline = time.monotonic() + 18.0
     while time.monotonic() < deadline:
         rclpy.spin_once(node, timeout_sec=0.01)
         m = bot.read_reg_byte(15)
         if m != marker:
             marker = m
+            # first sight only: one bad register read must not replace the real time
+            marker_times_s.setdefault(str(m), round(time.monotonic() - t_cmd, 4))
         if marker in THROW_DONE_MARKERS:
             break
     if marker not in THROW_DONE_MARKERS:
@@ -146,6 +150,7 @@ def run_whip_swing_drl(
         "dt_j5_cmd_s": None if ana["dt_j5_cmd_s"] is None else round(ana["dt_j5_cmd_s"], 4),
         "dt_j5_drl_s": None if ana["dt_j5_drl_s"] is None else round(ana["dt_j5_drl_s"], 4),
         "drl_lag_s": round(ana["drl_lag_s"], 4),
+        "marker_times_s": marker_times_s,
         "times_rel": times_rel,
         "posj": posj,
     }

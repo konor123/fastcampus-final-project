@@ -62,6 +62,11 @@ def estimate_can_stereo_z_top_mm(
     return z_top_mm, z_top_source, h_est_mm_log, skew_mm
 
 
+def _finger_room_mm(c: dict[str, Any]) -> float:
+    """Free space beside the open fingers, when the camera source planned the grasp from masks."""
+    return float((c["det"].get("grasp") or {}).get("free_mm", 0.0))
+
+
 def select_isolated_can(
     detections: list[dict[str, Any]],
     K: np.ndarray,
@@ -108,7 +113,7 @@ def select_isolated_can(
     if not cands:
         label = "캔" if target_cls == "can" else target_cls
         raise NoTargetFoundError(f"안전 파지 범위 내 고립된 {label}(conf>=0.70)을 찾지 못했습니다.")
-    cands.sort(key=lambda c: (c["min_clear_px"], float(c["det"]["conf"])), reverse=True)
+    cands.sort(key=lambda c: (_finger_room_mm(c), c["min_clear_px"], float(c["det"]["conf"])), reverse=True)
     return cands[0]
 
 
@@ -165,7 +170,7 @@ def select_isolated_target(
     if not cands:
         cls_list = ",".join(sorted(allowed)) or "none"
         raise NoTargetFoundError(f"안전 파지 범위 내 고립된 대상({cls_list}, conf>={min_conf:.2f})을 찾지 못했습니다.")
-    cands.sort(key=lambda c: (c["min_clear_px"], float(c["det"]["conf"])), reverse=True)
+    cands.sort(key=lambda c: (_finger_room_mm(c), c["min_clear_px"], float(c["det"]["conf"])), reverse=True)
     return cands[0]
 
 

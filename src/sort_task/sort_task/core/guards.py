@@ -104,6 +104,11 @@ def validate_stage_a_outcome(
     )
 
 
+LIFT_DRIFT_PULSE = 45
+LIFT_SETTLED_PULSE = 8
+LIFT_DRIFT_MAX_PULSE = 100
+
+
 def evaluate_grasp_verify(
     grasp: dict[str, Any],
     lift_read: dict[str, Any],
@@ -111,13 +116,21 @@ def evaluate_grasp_verify(
     ver_uv: tuple[float, float] | None,
     target_cls: str = "can",
     require_vision: bool = False,
+    first_lift_read: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], bool]:
+    """first_lift_read: earlier reading after the lift, given when the fingers closed further than LIFT_DRIFT_PULSE.
+    The hold is then accepted only if they have stopped since (LIFT_SETTLED_PULSE) and not closed too far in all."""
     pulse_ok = 150 <= grasp["pos_pulse"] <= 620
     cur_ok = abs(grasp["cur_ma"]) >= 80
     lift_hold_ok = (
         150 <= lift_read["pos_pulse"] <= 620
         and abs(lift_read["cur_ma"]) >= 70
-        and abs(lift_read["pos_pulse"] - grasp["pos_pulse"]) <= 45
+        and (
+            abs(lift_read["pos_pulse"] - grasp["pos_pulse"]) <= LIFT_DRIFT_PULSE
+            if first_lift_read is None
+            else abs(lift_read["pos_pulse"] - first_lift_read["pos_pulse"]) <= LIFT_SETTLED_PULSE
+            and abs(lift_read["pos_pulse"] - grasp["pos_pulse"]) <= LIFT_DRIFT_MAX_PULSE
+        )
     )
     vision_ok = None
     if ver_uv is not None:

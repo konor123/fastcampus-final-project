@@ -30,7 +30,7 @@ from sort_motion.core.limits import (
     vel_scale_range,
 )
 from sort_motion.core.planner import plan_whip_throw
-from sort_motion.core.profiles import long_vel_acc_for_scale, whip_vel_acc_for_scale
+from sort_motion.core.profiles import flip_wrist, long_vel_acc_for_scale, whip_vel_acc_for_scale
 from sort_motion.core.refine import refine_plan_from_stage_a
 from sort_motion.motion_adapter import check_posx_vs_fk, posx_to_T
 from sort_perception.adapters.dashboard_source import LocalDashboardClient
@@ -53,9 +53,11 @@ from sort_perception.core.can_locator import (
     select_target_near_xy,
 )
 from sort_perception.core.geometry import fuse_poses, marker_to_mouth_T, pixel_ray_base, project_pixel_to_z
+from sort_perception.core.grasp_pose import add_grasp_plans, jaw_pulse
 from sort_task.bench.landing_cam import LandingCamRecorder
 from sort_task.bench.poses import SCAN_Y_POSES, VERIFY_FLANGE_XYZ_MM
 from sort_task.core.guards import (
+    LIFT_DRIFT_PULSE,
     evaluate_grasp_verify,
     evaluate_preflight_dashboard,
     evaluate_preflight_robot_ready,
@@ -448,11 +450,13 @@ def run_pick_and_throw(args) -> int:
             st_ver = dash.wait_fresh_state(min_advances=3, timeout_s=8.0)
             _, img_ver_before = dash.grab_raw_snapshot()
             cv2.imwrite("/tmp/can_verify_before.jpg", img_ver_before)
+            grasp_classes = tuple(ready_docs) if target_cls_arg == "auto" else (target_cls_arg,)
+            dets_ver = add_grasp_plans(st_ver["vision"]["detections"], img_ver_before, cal, T_bc_ver, grasp_classes)
 
             try:
                 if target_xy_mm is not None:
                     target = select_target_near_xy(
-                        st_ver["vision"]["detections"],
+                        dets_ver,
                         target_xy_mm,
                         cal["K"],
                         cal["dist"],
@@ -464,7 +468,7 @@ def run_pick_and_throw(args) -> int:
                     target_cls = target_cls_arg
                 elif target_cls_arg == "auto":
                     target = select_isolated_target(
-                        st_ver["vision"]["detections"],
+                        dets_ver,
                         cal["K"],
                         cal["dist"],
                         T_bc_ver,
@@ -477,7 +481,7 @@ def run_pick_and_throw(args) -> int:
                     nominal_h_mm = float(CLASS_NOMINAL_HEIGHT_MM.get(target_cls, nominal_h_mm))
                 else:
                     target = select_isolated_can(
-                        st_ver["vision"]["detections"],
+                        dets_ver,
                         cal["K"],
                         cal["dist"],
                         T_bc_ver,
@@ -520,9 +524,10 @@ def run_pick_and_throw(args) -> int:
             T_bc_v2 = posx_to_T(px_v2) @ cal["T_ee_cam"]
             st_v2 = dash.wait_fresh_state(min_advances=3, timeout_s=8.0)
             _, img_v2 = dash.grab_raw_snapshot()
+            dets_v2 = add_grasp_plans(st_v2["vision"]["detections"], img_v2, cal, T_bc_v2, grasp_classes, min_free_mm=0.0)
             try:
                 m_v2 = pick_matching_can(
-                    st_v2["vision"]["detections"],
+                    dets_v2,
                     (tx1, ty1),
                     (DEFAULT_Z_TABLE_MM + nominal_h_mm) / 1000.0,
                     cal["K"], cal["dist"], T_bc_v2,
@@ -534,7 +539,9 @@ def run_pick_and_throw(args) -> int:
                 move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
                 return 7
             if m_v2 is None:
-                raise RuntimeError(f"View 2 중앙 시점에서 대상 {target_cls} 재검출 실패")
+                _emit_event("NO_TARGET", f"가까이에서 다시 보니 집을 수 있는 {target_cls}가 없습니다.")
+                move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
+                return 6
 
             _emit_event("STEREO", "스테레오 높이 계산 중", target_cls=target_cls)
             baseline_ver = float(np.linalg.norm(T_bc_v2[:2, 3] - T_bc_ver[:2, 3]) * 1000.0)
@@ -582,6 +589,14 @@ def run_pick_and_throw(args) -> int:
             p_l = project_pixel_to_z(x1, m_v2["cy"], z_top_mm / 1000.0, cal["K"], cal["dist"], T_bc_v2)
             p_r = project_pixel_to_z(x2, m_v2["cy"], z_top_mm / 1000.0, cal["K"], cal["dist"], T_bc_v2)
             d_can_mm = float(np.linalg.norm(p_r - p_l) * 1000.0)
+            turn_deg, cap_side, open_pulse = 0.0, 0, OPEN_PULSE
+            gp = m_v2["det"].get("grasp")
+            if gp is not None:  # mask based: right for an object lying in any direction
+                X_can_mm, Y_can_mm, d_can_mm = gp["X_mm"], gp["Y_mm"], gp["width_mm"]
+                turn_deg, cap_side, open_pulse = gp["turn_deg"], gp["cap_side"], jaw_pulse(gp["open_mm"])
+                if cap_side < 0:  # turn the wrist the other way in the swing, so the cap always points the same way
+                    plan = flip_wrist(plan)
+            grasp_ori = [home_ori[0] + turn_deg, home_ori[1], home_ori[2]]
             max_d_mm = 90.0 if target_cls == "can" else 130.0
             if not (35.0 <= d_can_mm <= max_d_mm):
                 raise RuntimeError(f"View 2 {target_cls} 직경 이상: {d_can_mm:.1f} mm (35..{max_d_mm:.0f} mm)")
@@ -603,17 +618,20 @@ def run_pick_and_throw(args) -> int:
                 "d_can_mm": round(d_can_mm, 1),
                 "z_flange_grasp_mm": round(z_flange_grasp, 2),
                 "view2_conf": m_v2["det"]["conf"],
+                "turn_deg": turn_deg,
+                "cap_side": cap_side,
+                "preopen_pulse": open_pulse,
             }
             print("CAN LOCATED:", json.dumps(can_loc, ensure_ascii=False))
 
             _emit_event("PREOPEN", "그리퍼 사전 개방 중")
-            preopen = run_gripper_drl(bot, OPEN_PULSE, 450, wait_s=1.4, context="preopen")
-            if preopen["pos_pulse"] > 25:
-                raise RuntimeError(f"완전 개방 실패: pos_pulse={preopen['pos_pulse']}")
+            preopen = run_gripper_drl(bot, open_pulse, 450, wait_s=1.4, context="preopen")
+            if preopen["pos_pulse"] > open_pulse + 25:
+                raise RuntimeError(f"사전 개방 실패: pos_pulse={preopen['pos_pulse']} (목표 {open_pulse})")
 
             _emit_event("GRASP", f"접근 및 파지 중 ({target_cls}, Z={z_flange_grasp:.1f}mm)")
-            approach_px = [X_can_mm, Y_can_mm, min(485.0, z_top_mm + 240.0), *home_ori]
-            grasp_px = [X_can_mm, Y_can_mm, z_flange_grasp, *home_ori]
+            approach_px = [X_can_mm, Y_can_mm, min(485.0, z_top_mm + 240.0), *grasp_ori]
+            grasp_px = [X_can_mm, Y_can_mm, z_flange_grasp, *grasp_ori]
             if not move_line(bot, approach_px, vel=(60.0, 20.0), acc=(120.0, 40.0)):
                 raise RuntimeError("approach 이동 실패")
             if not move_line(bot, grasp_px, vel=(30.0, 15.0), acc=(60.0, 30.0)):
@@ -631,10 +649,15 @@ def run_pick_and_throw(args) -> int:
             print(f"GRASP: pulse={grasp['pos_pulse']} (ok={pulse_ok}), cur={grasp['cur_ma']}mA (ok={cur_ok})")
 
             _emit_event("GRASP_VERIFY", "리프트 유지 및 영상 파지 검증 중")
-            lift_px = [X_can_mm, Y_can_mm, 485.0, *home_ori]
+            lift_px = [X_can_mm, Y_can_mm, 485.0, *grasp_ori]
             if not move_line(bot, lift_px, vel=(40.0, 15.0), acc=(80.0, 30.0)):
                 raise RuntimeError("lift 이동 실패")
             lift_read = run_gripper_drl(bot, GRASP_TARGET_PULSE, grasp_ma, wait_s=0.45, context="lift_hold_check")
+            first_lift_read = None
+            if abs(lift_read["pos_pulse"] - grasp["pos_pulse"]) > LIFT_DRIFT_PULSE:
+                # A soft bottle keeps giving way for a while. Only accept it if the fingers have stopped by now.
+                first_lift_read = lift_read
+                lift_read = run_gripper_drl(bot, GRASP_TARGET_PULSE, grasp_ma, wait_s=1.5, context="lift_settle_check")
 
             if not move_line(bot, verify_px, vel=(60.0, 20.0), acc=(120.0, 40.0)):
                 raise RuntimeError("VERIFY_POSE 복귀 이동 실패")
@@ -646,10 +669,11 @@ def run_pick_and_throw(args) -> int:
             gv, passed = evaluate_grasp_verify(
                 grasp,
                 lift_read,
-                st_ver_after["vision"]["detections"],
+                add_grasp_plans(st_ver_after["vision"]["detections"], img_ver_after, cal, T_bc_ver, grasp_classes),
                 ver_uv,
                 target_cls=target_cls,
                 require_vision=require_vision,
+                first_lift_read=first_lift_read,
             )
             print("GRASP_VERIFY:", json.dumps(gv, ensure_ascii=False))
 
@@ -665,7 +689,7 @@ def run_pick_and_throw(args) -> int:
                         *grasp_px[3:6],
                     ]
                     move_line(bot, abort_descend_px, vel=(30.0, 15.0), acc=(60.0, 30.0))
-                    run_gripper_drl(bot, OPEN_PULSE, 400, wait_s=1.0, context="abort_release")
+                    run_gripper_drl(bot, open_pulse, 400, wait_s=1.0, context="abort_release")
                     move_line(bot, lift_px, vel=(40.0, 15.0), acc=(80.0, 30.0))
                 else:
                     run_gripper_drl(bot, OPEN_PULSE, 400, wait_s=1.0, context="abort_release")
@@ -687,9 +711,13 @@ def run_pick_and_throw(args) -> int:
                 cam_started = rec_cam.start()
                 if cam_started:
                     time.sleep(0.35)
+            # The opening starts from the closing target, not from where the fingers are. With the target far inside the
+            # object they first squeeze harder for about 0.2 s, so move the target next to the fingers before the swing.
+            margin = plan.get("hold_margin_pulse")
+            hold_pulse = None if margin is None else min(GRASP_TARGET_PULSE, lift_read["pos_pulse"] + int(margin))
             try:
                 throw_res = run_whip_swing_drl(
-                    bot, rec, node, rclpy, plan, pre_close_pulse=None, label="stageB_live_can",
+                    bot, rec, node, rclpy, plan, pre_close_pulse=hold_pulse, label="stageB_live_can",
                     grasp_current_ma=grasp_ma,
                     open_current_ma=open_ma,
                 )
