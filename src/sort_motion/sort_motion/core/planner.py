@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
-from sort_motion.core.ballistics import simulate_landing_r, solve_v0_for_target
+from sort_motion.core.ballistics import (
+    compute_ballistic_sensitivities,
+    simulate_landing_r,
+    solve_v0_for_target,
+)
+from sort_motion.core.gripper_control import (
+    compute_release_lead_time_s,
+    compute_trigger_j5_deg,
+)
 from sort_motion.core.limits import (
     DEFAULT_TCP_Z_OFFSET_M,
     J1_SECTOR_BOUNDS,
@@ -395,4 +403,404 @@ def evaluate_k_drag_envelope(
         "spread_mm": round(spread_mm, 1),
         "max_abs_err_mm": round(max_abs_err_mm, 1),
         "plan_nom": plan_nom,
+    }
+
+
+def _wrap_deg_180(angle_deg: float) -> float:
+    return float((float(angle_deg) + 180.0) % 360.0 - 180.0)
+
+
+def _apply_j6_override(waypoints: dict[str, list[float]], j6_deg: float) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = {k: list(v) for k, v in waypoints.items()}
+    j6 = float(j6_deg)
+    for key in ("p_pre_start", "p_start", "p_end"):
+        if key in out:
+            out[key][5] = round(j6, 3)
+    return out
+
+
+def evaluate_posterior_landing_envelope(
+    g_xyz_m: list[float] | tuple[float, float, float] | np.ndarray,
+    plan_nom: dict[str, Any],
+    k_drag_lo: float,
+    k_drag_nom: float,
+    k_drag_hi: float,
+    *,
+    k_samples: Sequence[float] | None = None,
+    k_weights: Sequence[float] | None = None,
+    bin_mouth_m: float = 0.250,
+    obj_half_width_mm: float = 0.0,
+    max_spread_frac: float = 0.80,
+    max_err_frac: float = 0.45,
+    v_eff: float = 1.0,
+    min_in_bin_prob: float = 0.80,
+    has_palpation: bool = False,
+) -> dict[str, Any]:
+    """Evaluate RK4 landing spread, weighted in-bin probability, and local sensitivities."""
+    gx, gy, gz = [float(v) for v in g_xyz_m]
+    R_bin = math.hypot(gx, gy)
+    if not plan_nom.get("feasible"):
+        return {
+            "feasible": False,
+            "within_bin_envelope": False,
+            "needs_palpation_narrowing": False,
+            "reason": "NOMINAL_INFEASIBLE",
+            "R_bin_m": round(R_bin, 4),
+            "r_at_k_lo_m": None,
+            "r_at_k_nom_m": None,
+            "r_at_k_hi_m": None,
+            "spread_mm": None,
+            "max_abs_err_mm": None,
+            "effective_half_width_mm": None,
+            "in_bin_prob": 0.0,
+            "sensitivities": None,
+        }
+
+    r0 = float(plan_nom["rel_r_m"])
+    z0 = float(plan_nom["rel_z_m"])
+    v0 = float(plan_nom["rel_v_mps"]) * float(v_eff)
+    th = math.radians(float(plan_nom["rel_elev_deg"]))
+
+    r_lo_k, _, _ = simulate_landing_r(r0, z0, v0, th, float(k_drag_lo), gz)
+    r_nom_k, _, _ = simulate_landing_r(r0, z0, v0, th, float(k_drag_nom), gz)
+    r_hi_k, _, _ = simulate_landing_r(r0, z0, v0, th, float(k_drag_hi), gz)
+    if r_lo_k is None or r_nom_k is None or r_hi_k is None:
+        return {
+            "feasible": True,
+            "within_bin_envelope": False,
+            "needs_palpation_narrowing": bool(not has_palpation),
+            "reason": "SIMULATION_FAILED",
+            "R_bin_m": round(R_bin, 4),
+            "r_at_k_lo_m": round(r_lo_k, 4) if r_lo_k is not None else None,
+            "r_at_k_nom_m": round(r_nom_k, 4) if r_nom_k is not None else None,
+            "r_at_k_hi_m": round(r_hi_k, 4) if r_hi_k is not None else None,
+            "spread_mm": None,
+            "max_abs_err_mm": None,
+            "effective_half_width_mm": None,
+            "in_bin_prob": 0.0,
+            "sensitivities": None,
+        }
+
+    spread_mm = abs(r_lo_k - r_hi_k) * 1000.0
+    max_abs_err_mm = max(abs(r_lo_k - R_bin), abs(r_hi_k - R_bin)) * 1000.0
+    mouth_mm = float(bin_mouth_m) * 1000.0
+    eff_half_mm = max(10.0, 0.5 * mouth_mm - max(0.0, float(obj_half_width_mm)))
+
+    if k_samples is not None and len(k_samples) > 0:
+        w_raw = (
+            [float(w) for w in k_weights]
+            if (k_weights is not None and len(k_weights) == len(k_samples))
+            else [1.0 for _ in k_samples]
+        )
+        w_sum = sum(max(0.0, w) for w in w_raw)
+        if w_sum > 0.0:
+            p_in = 0.0
+            for k_i, w_i in zip(k_samples, w_raw):
+                wn = max(0.0, w_i) / w_sum
+                r_i, _, _ = simulate_landing_r(r0, z0, v0, th, float(k_i), gz)
+                if r_i is not None and abs(r_i - R_bin) * 1000.0 <= eff_half_mm:
+                    p_in += wn
+        else:
+            p_in = 0.0
+    else:
+        hits = sum(
+            1
+            for r_val in (r_lo_k, r_nom_k, r_hi_k)
+            if abs(r_val - R_bin) * 1000.0 <= eff_half_mm
+        )
+        p_in = hits / 3.0
+
+    sens = compute_ballistic_sensitivities(r0, z0, v0, th, float(k_drag_nom), gz)
+    within = (
+        spread_mm <= float(max_spread_frac) * mouth_mm
+        and max_abs_err_mm <= float(max_err_frac) * mouth_mm
+        and p_in >= float(min_in_bin_prob)
+    )
+    if within:
+        reason = "OK"
+    elif not has_palpation:
+        reason = "NEEDS_PALPATION"
+    else:
+        reason = "OUT_OF_ENVELOPE"
+
+    return {
+        "feasible": True,
+        "within_bin_envelope": bool(within),
+        "needs_palpation_narrowing": bool(not within and not has_palpation),
+        "reason": reason,
+        "R_bin_m": round(R_bin, 4),
+        "r_at_k_lo_m": round(r_lo_k, 4),
+        "r_at_k_nom_m": round(r_nom_k, 4),
+        "r_at_k_hi_m": round(r_hi_k, 4),
+        "spread_mm": round(spread_mm, 1),
+        "max_abs_err_mm": round(max_abs_err_mm, 1),
+        "effective_half_width_mm": round(eff_half_mm, 1),
+        "in_bin_prob": round(float(p_in), 4),
+        "sensitivities": sens,
+    }
+
+
+def project_throw_action_4dof(
+    base_plan: dict[str, Any],
+    g_xyz_m: list[float] | tuple[float, float, float] | np.ndarray,
+    *,
+    residual_raw: Sequence[float] = (0.0, 0.0, 0.0, 0.0),
+    bias: Sequence[float] = (0.0, 0.0),
+    k_drag: float | None = None,
+    j6_deg_override: float | None = None,
+    j1_bounds: tuple[float, float] = J1_SECTOR_BOUNDS,
+    v_eff: float = 1.0,
+) -> dict[str, Any]:
+    """Jointly project 4-axis residual + 2-axis bias onto the feasible whip swing manifold."""
+    if not base_plan.get("feasible"):
+        return {**base_plan, "feasible": False, "reason": "NO_FEASIBLE_PLAN"}
+    if len(residual_raw) != 4:
+        raise ValueError(f"residual_raw must have 4 elements (dv, dtheta_deg, dphi_deg, dt_lead_s), got {len(residual_raw)}")
+    if len(bias) != 2:
+        raise ValueError(f"bias must have 2 elements (dv_bias, dt_lead_bias_s), got {len(bias)}")
+
+    gx, gy, gz = [float(v) for v in g_xyz_m]
+    R_bin = math.hypot(gx, gy)
+    prof = str(base_plan.get("profile") or "c45")
+    k_use = float(base_plan.get("k_drag", 0.18) if k_drag is None else k_drag)
+    v_gain = float(base_plan.get("v_gain", 1.0))
+    com_z_offset_m = float(
+        base_plan.get("com_z_offset_m", LONG_COM_Z_OFFSET_M if prof == "long" else DEFAULT_TCP_Z_OFFSET_M)
+    )
+    T_ref = float(
+        base_plan.get("T_ref_88_s", LONG_T_REF_88_S)
+        if prof == "long"
+        else base_plan.get("T_ref_76_s", WHIP_T_REF_76_S)
+    )
+
+    v0 = float(base_plan["rel_v_mps"])
+    th0 = float(base_plan["rel_elev_deg"])
+    phi0 = float(base_plan["j1_throw_deg"])
+    L0 = float(base_plan["tau_lead_s"])
+
+    dv_r, dth_r, dphi_r, dL_r = [float(x) for x in residual_raw]
+    dv_b, dL_b = [float(x) for x in bias]
+
+    v_des = v0 + dv_r + dv_b
+    th_des = th0 + dth_r
+    phi_des = phi0 + dphi_r
+    L_des = L0 + dL_r + dL_b
+
+    j1_app = float(max(j1_bounds[0], min(j1_bounds[1], phi_des)))
+
+    if prof == "long":
+        u_grid = np.linspace(0.37, 0.65, 57)
+        vs_min, vs_max = LONG_MIN_VEL_SCALE, LONG_MAX_VEL_SCALE
+        vs_ref = LONG_MAX_VEL_SCALE
+    else:
+        u_grid = np.linspace(0.37, 0.53, 33)
+        vs_min, vs_max = MIN_VEL_SCALE, MAX_VEL_SCALE
+        vs_ref = MAX_VEL_SCALE
+
+    s_v, s_th, s_phi, s_L = 0.15, 4.0, 3.0, 0.015
+    phi_err = _wrap_deg_180(j1_app - phi_des)
+
+    best: dict[str, Any] | None = None
+    for u_val in u_grid:
+        u_f = float(u_val)
+        if prof == "long":
+            st_ref = long_state_at_u(u_f, vs_ref, T_ref_88=T_ref, v_gain=v_gain, com_z_offset_m=com_z_offset_m)
+        else:
+            st_ref = whip_state_at_u(u_f, vs_ref, T_ref_76=T_ref, v_gain=v_gain)
+        if st_ref["v_mps"] <= 1e-6:
+            continue
+        vs_raw = vs_ref * (v_des / st_ref["v_mps"])
+        vs_cand = float(max(vs_min, min(vs_max, vs_raw)))
+        if prof == "long":
+            st = long_state_at_u(u_f, vs_cand, T_ref_88=T_ref, v_gain=v_gain, com_z_offset_m=com_z_offset_m)
+            if st["v_fl_peak_mps"] > 2.38:
+                vs_cand = max(vs_min, vs_cand * (2.38 / st["v_fl_peak_mps"]))
+                st = long_state_at_u(u_f, vs_cand, T_ref_88=T_ref, v_gain=v_gain, com_z_offset_m=com_z_offset_m)
+            L_max = (u_f - 0.04) * st["T_s"]
+        else:
+            st = whip_state_at_u(u_f, vs_cand, T_ref_76=T_ref, v_gain=v_gain)
+            L_max = (u_f - 0.04) * st["T_s"]
+        if L_max < 0.05:
+            continue
+
+        # Couple L into the feasible trigger window [0.05, L_max] and J5 bounds.
+        L_app = float(max(0.05, min(L_max, L_des)))
+        trig = compute_trigger_j5_deg(u_f, st["T_s"], L_app, profile=prof)
+        if not trig["feasible"]:
+            continue
+
+        ev = (st["v_mps"] - v_des) / s_v
+        et = (st["elev_deg"] - th_des) / s_th
+        ep = phi_err / s_phi
+        el = (L_app - L_des) / s_L
+        cost = math.sqrt(ev * ev + et * et + ep * ep + el * el)
+        if best is None or cost < best["cost"]:
+            best = {
+                "cost": cost,
+                "u_rel": u_f,
+                "vel_scale": vs_cand,
+                "L_app": L_app,
+                "st": st,
+                "trig": trig,
+            }
+
+    if best is None:
+        return {
+            **base_plan,
+            "feasible": False,
+            "reason": "NO_FEASIBLE_PLAN",
+            "detail": "4-DOF joint projection found no feasible swing state",
+            "nominal": [round(v0, 4), round(th0, 3), round(phi0, 3), round(L0, 5)],
+            "residual_raw": [round(x, 5) for x in (dv_r, dth_r, dphi_r, dL_r)],
+            "bias": [round(dv_b, 5), round(dL_b, 5)],
+            "applied_action": None,
+            "projection_error": None,
+            "projection_norm": None,
+        }
+
+    st = best["st"]
+    vs_app = float(best["vel_scale"])
+    vel_dps, acc_dps2 = long_vel_acc_for_scale(vs_app) if prof == "long" else whip_vel_acc_for_scale(vs_app)
+    wps = build_whip_waypoints(j1_app, profile=prof)
+    if j6_deg_override is not None:
+        wps = _apply_j6_override(wps, float(j6_deg_override))
+    validate_waypoints_deg(list(wps.values()))
+
+    r_pred, vz_pred, tf_pred = simulate_landing_r(
+        st["r_m"], st["z_m"], st["v_mps"] * float(v_eff), math.radians(st["elev_deg"]), k_use, gz
+    )
+    proj_err = [
+        round(float(st["v_mps"] - v_des), 5),
+        round(float(st["elev_deg"] - th_des), 4),
+        round(float(phi_err), 4),
+        round(float(best["L_app"] - L_des), 5),
+    ]
+    return {
+        **base_plan,
+        "feasible": True,
+        "reason": "OK",
+        "j1_throw_deg": round(j1_app, 3),
+        "k_drag": float(k_use),
+        "tau_lead_s": round(float(best["L_app"]), 5),
+        "vel_scale": round(vs_app, 4),
+        "vel_dps": vel_dps,
+        "acc_dps2": acc_dps2,
+        "u_rel": round(float(best["u_rel"]), 4),
+        "u_fire": best["trig"]["u_fire"],
+        "T_est_s": round(float(st["T_s"]), 4),
+        "trig_j5_deg": best["trig"]["trig_j5_deg"],
+        "rel_r_m": round(float(st["r_m"]), 4),
+        "rel_z_m": round(float(st["z_m"]), 4),
+        "rel_v_mps": round(float(st["v_mps"]), 4),
+        "rel_elev_deg": round(float(st["elev_deg"]), 3),
+        "pred_R_land_m": round(r_pred, 4) if r_pred is not None else None,
+        "pred_err_mm": round((r_pred - R_bin) * 1000.0, 1) if r_pred is not None else None,
+        "pred_vz_land_mps": round(vz_pred, 3) if vz_pred is not None else None,
+        "flight_time_s": round(tf_pred, 4) if tf_pred is not None else None,
+        "waypoints": wps,
+        "j6_deg_override": float(j6_deg_override) if j6_deg_override is not None else None,
+        "nominal": [round(v0, 4), round(th0, 3), round(phi0, 3), round(L0, 5)],
+        "residual_raw": [round(x, 5) for x in (dv_r, dth_r, dphi_r, dL_r)],
+        "bias": [round(dv_b, 5), round(dL_b, 5)],
+        "applied_action": [
+            round(float(st["v_mps"]), 4),
+            round(float(st["elev_deg"]), 3),
+            round(j1_app, 3),
+            round(float(best["L_app"]), 5),
+        ],
+        "projection_error": proj_err,
+        "projection_norm": round(float(best["cost"]), 4),
+    }
+
+
+def plan_density_aware_throw(
+    g_xyz_m: list[float] | tuple[float, float, float] | np.ndarray,
+    density_drag: dict[str, Any],
+    *,
+    open_current_ma: float = 650.0,
+    drl_lag_s: float = 0.050,
+    tau_rebound_s: float = 0.0,
+    j6_deg_override: float | None = None,
+    com_z_offset_m: float | None = None,
+    residual_raw: Sequence[float] | None = None,
+    bias: Sequence[float] | None = None,
+    profile: str = "auto",
+    v_eff: float = 1.0,
+    bin_mouth_m: float = 0.250,
+    min_in_bin_prob: float = 0.80,
+    has_palpation: bool = False,
+) -> dict[str, Any]:
+    """Plan whip throw from density/drag posterior with gripper lead timing and envelope gating."""
+    k_lo = float(density_drag["k_drag_lo"])
+    k_nom = float(density_drag["k_drag_est"])
+    k_hi = float(density_drag["k_drag_hi"])
+    k_samples = density_drag.get("k_quadrature_samples")
+    k_weights = density_drag.get("k_quadrature_weights")
+    obj_half_w_mm = float(density_drag.get("obj_half_width_mm", 0.0))
+
+    lead_info = compute_release_lead_time_s(
+        open_current_ma=float(open_current_ma),
+        drl_lag_s=float(drl_lag_s),
+        tau_rebound_s=float(tau_rebound_s),
+    )
+    com_z = LONG_COM_Z_OFFSET_M if com_z_offset_m is None else float(com_z_offset_m)
+    base_plan = plan_whip_throw(
+        g_xyz_m,
+        k_drag=k_nom,
+        tau_lead_s=lead_info["tau_lead_nominal_s"],
+        profile=profile,
+        com_z_offset_m=com_z,
+        v_eff=v_eff,
+    )
+
+    if base_plan.get("feasible") and (
+        residual_raw is not None or bias is not None or j6_deg_override is not None
+    ):
+        plan_final = project_throw_action_4dof(
+            base_plan,
+            g_xyz_m,
+            residual_raw=(0.0, 0.0, 0.0, 0.0) if residual_raw is None else residual_raw,
+            bias=(0.0, 0.0) if bias is None else bias,
+            k_drag=k_nom,
+            j6_deg_override=j6_deg_override,
+            v_eff=v_eff,
+        )
+    else:
+        plan_final = base_plan
+
+    envelope = evaluate_posterior_landing_envelope(
+        g_xyz_m,
+        plan_final,
+        k_lo,
+        k_nom,
+        k_hi,
+        k_samples=k_samples,
+        k_weights=k_weights,
+        bin_mouth_m=bin_mouth_m,
+        obj_half_width_mm=obj_half_w_mm,
+        v_eff=v_eff,
+        min_in_bin_prob=min_in_bin_prob,
+        has_palpation=has_palpation,
+    )
+
+    if not plan_final.get("feasible"):
+        action = "HOLD"
+        reason = str(plan_final.get("reason") or "NO_FEASIBLE_PLAN")
+    elif envelope["within_bin_envelope"]:
+        action = "THROW"
+        reason = "OK"
+    elif envelope["needs_palpation_narrowing"]:
+        action = "PALPATE_REQUIRED"
+        reason = "NEEDS_PALPATION"
+    else:
+        action = "HOLD"
+        reason = str(envelope["reason"])
+
+    return {
+        "feasible": bool(plan_final.get("feasible")),
+        "action": action,
+        "reason": reason,
+        "lead_timing": lead_info,
+        "plan": plan_final,
+        "envelope": envelope,
     }

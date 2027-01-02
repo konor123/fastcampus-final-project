@@ -147,6 +147,7 @@ def _invalid_estimate(reason: str, *, cls_name: str = "") -> dict[str, Any]:
         "k_drag_hi": None,
         "k_uncertainty_ratio": None,
         "needs_palpation_for_throw": True,
+        "density_posterior": None,
     }
 
 
@@ -638,6 +639,12 @@ def estimate_physical_properties(
         "k_drag_hi": round(k_hi, 4),
         "k_uncertainty_ratio": k_unc_ratio,
         "needs_palpation_for_throw": needs_palp,
+        "density_posterior": estimate_density_posterior(
+            geom,
+            cls_name=cls,
+            height_mm=height_mm,
+            palpation=palpation,
+        ),
     }
 
 
@@ -668,3 +675,516 @@ def refine_physical_prior_with_palpation(
             2,
         )
     return refined
+
+
+# Initial engineering likelihood parameters pending Step 2 tactile kit calibration.
+_Z_95 = 1.6448536269514722
+
+BAYESIAN_REGIME_SPECS: dict[str, dict[str, Any]] = {
+    "can_aluminum_std": {
+        "mass_model": "shell",
+        "geometry_model": "cylinder",
+        "prop_range": (350.0, 405.0, 465.0),
+        "cd": (0.68, 0.80, 0.95),
+        "c0_mm_per_ma": 0.012,
+        "beta_density": 1.0,
+        "tau_ln_c": 0.50,
+        "rho_rec_mean": 0.35,
+        "rho_rec_std": 0.25,
+    },
+    "can_dented": {
+        "mass_model": "shell",
+        "geometry_model": "cylinder",
+        "prop_range": (350.0, 405.0, 465.0),
+        "cd": (0.70, 0.82, 0.98),
+        "c0_mm_per_ma": 0.025,
+        "beta_density": 1.0,
+        "tau_ln_c": 0.55,
+        "rho_rec_mean": 0.25,
+        "rho_rec_std": 0.20,
+    },
+    "pet_thin_water": {
+        "mass_model": "shell",
+        "geometry_model": "cylinder",
+        "prop_range": (180.0, 215.0, 255.0),
+        "cd": (0.70, 0.82, 0.95),
+        "c0_mm_per_ma": 0.160,
+        "beta_density": 1.5,
+        "tau_ln_c": 0.45,
+        "rho_rec_mean": 0.25,
+        "rho_rec_std": 0.18,
+    },
+    "pet_csd_medium": {
+        "mass_model": "shell",
+        "geometry_model": "cylinder",
+        "prop_range": (385.0, 445.0, 505.0),
+        "cd": (0.70, 0.82, 0.95),
+        "c0_mm_per_ma": 0.045,
+        "beta_density": 1.5,
+        "tau_ln_c": 0.45,
+        "rho_rec_mean": 0.45,
+        "rho_rec_std": 0.20,
+    },
+    "pet_thick_sports": {
+        "mass_model": "shell",
+        "geometry_model": "cylinder",
+        "prop_range": (450.0, 540.0, 640.0),
+        "cd": (0.68, 0.80, 0.92),
+        "c0_mm_per_ma": 0.015,
+        "beta_density": 1.5,
+        "tau_ln_c": 0.45,
+        "rho_rec_mean": 0.30,
+        "rho_rec_std": 0.25,
+    },
+    "pet_sealed_air_spring": {
+        "mass_model": "shell",
+        "geometry_model": "cylinder",
+        "prop_range": (210.0, 330.0, 460.0),
+        "cd": (0.70, 0.82, 0.95),
+        "c0_mm_per_ma": 0.030,
+        "beta_density": 0.35,
+        "tau_ln_c": 0.55,
+        "rho_rec_mean": 0.88,
+        "rho_rec_std": 0.12,
+    },
+    "pet_crushed": {
+        "mass_model": "shell",
+        "geometry_model": "cylinder",
+        "prop_range": (190.0, 320.0, 480.0),
+        "cd": (0.70, 0.85, 0.98),
+        "c0_mm_per_ma": 0.080,
+        "beta_density": 1.4,
+        "tau_ln_c": 0.50,
+        "rho_rec_mean": 0.35,
+        "rho_rec_std": 0.20,
+    },
+    "other_paper_cup": {
+        "mass_model": "shell",
+        "geometry_model": "frustum",
+        "prop_range": (260.0, 360.0, 480.0),
+        "cd": (0.78, 0.90, 1.05),
+        "c0_mm_per_ma": 0.065,
+        "beta_density": 1.4,
+        "tau_ln_c": 0.45,
+        "rho_rec_mean": 0.30,
+        "rho_rec_std": 0.18,
+    },
+    "other_folded_box": {
+        "mass_model": "shell",
+        "geometry_model": "box",
+        "prop_range": (350.0, 650.0, 1150.0),
+        "cd": (0.80, 0.95, 1.10),
+        "c0_mm_per_ma": 0.018,
+        "beta_density": 1.3,
+        "tau_ln_c": 0.50,
+        "rho_rec_mean": 0.30,
+        "rho_rec_std": 0.20,
+    },
+    "other_crumpled_paper": {
+        "mass_model": "bulk",
+        "geometry_model": "ellipsoid",
+        "prop_range": (40.0, 95.0, 200.0),
+        "cd": (0.45, 0.55, 0.65),
+        "c0_mm_per_ma": 0.060,
+        "beta_density": 1.6,
+        "tau_ln_c": 0.35,
+        "rho_rec_mean": 0.25,
+        "rho_rec_std": 0.18,
+    },
+    "other_pu_sponge": {
+        "mass_model": "bulk",
+        "geometry_model": "box",
+        "prop_range": (16.0, 24.0, 38.0),
+        "cd": (0.82, 0.95, 1.08),
+        "c0_mm_per_ma": 0.200,
+        "beta_density": 1.2,
+        "tau_ln_c": 0.40,
+        "rho_rec_mean": 0.90,
+        "rho_rec_std": 0.10,
+    },
+    "other_general_unknown": {
+        "mass_model": "bulk",
+        "geometry_model": "ellipsoid",
+        "prop_range": (24.0, 80.0, 190.0),
+        "cd": (0.50, 0.75, 1.00),
+        "c0_mm_per_ma": 0.070,
+        "beta_density": 1.2,
+        "tau_ln_c": 0.70,
+        "rho_rec_mean": 0.45,
+        "rho_rec_std": 0.30,
+    },
+}
+
+
+def _norm_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(float(x) / math.sqrt(2.0)))
+
+
+def _log_norm_pdf(x: float, mu: float, sigma: float) -> float:
+    s = max(float(sigma), 1e-9)
+    z = (float(x) - float(mu)) / s
+    return -0.5 * math.log(2.0 * math.pi) - math.log(s) - 0.5 * z * z
+
+
+def _mixture_lognormal_quantiles(
+    weights: list[float],
+    mus: list[float],
+    sigmas: list[float],
+    probs: tuple[float, ...],
+) -> list[float]:
+    if not weights:
+        return [0.0 for _ in probs]
+    lo_x = min(m - 8.0 * max(s, 1e-6) for m, s in zip(mus, sigmas))
+    hi_x = max(m + 8.0 * max(s, 1e-6) for m, s in zip(mus, sigmas))
+    out: list[float] = []
+    for p in probs:
+        target = _clip(float(p), 1e-9, 1.0 - 1e-9)
+        lo, hi = lo_x, hi_x
+        for _ in range(55):
+            mid = 0.5 * (lo + hi)
+            cdf = 0.0
+            for w_i, m_i, s_i in zip(weights, mus, sigmas):
+                cdf += w_i * _norm_cdf((mid - m_i) / max(s_i, 1e-9))
+            if cdf < target:
+                lo = mid
+            else:
+                hi = mid
+        out.append(math.exp(_clip(0.5 * (lo + hi), -30.0, 30.0)))
+    return out
+
+
+def _mixture_lognormal_moments(
+    weights: list[float],
+    mus: list[float],
+    sigmas: list[float],
+) -> tuple[float, float]:
+    if not weights:
+        return 0.0, 0.0
+    m1 = 0.0
+    m2 = 0.0
+    for w_i, mu_i, s_i in zip(weights, mus, sigmas):
+        s2 = max(s_i, 1e-9) ** 2
+        m1 += w_i * math.exp(_clip(mu_i + 0.5 * s2, -30.0, 30.0))
+        m2 += w_i * math.exp(_clip(2.0 * mu_i + 2.0 * s2, -60.0, 60.0))
+    var = max(0.0, m2 - m1 * m1)
+    return m1, math.sqrt(var)
+
+
+def _mixture_lognormal_quadrature(
+    weights: list[float],
+    mus: list[float],
+    sigmas: list[float],
+    n_points: int = 25,
+) -> tuple[list[float], list[float]]:
+    n = max(1, int(n_points))
+    probs = tuple((j + 0.5) / n for j in range(n))
+    samples = _mixture_lognormal_quantiles(weights, mus, sigmas, probs)
+    w_q = [1.0 / n for _ in range(n)]
+    return samples, w_q
+
+
+def _normalize_weights(raw: dict[str, float]) -> dict[str, float]:
+    total = sum(max(0.0, float(v)) for v in raw.values())
+    if total <= 0.0:
+        return {"other_general_unknown": 1.0}
+    return {k: max(0.0, float(v)) / total for k, v in raw.items() if float(v) > 0.0}
+
+
+def _vision_regime_prior_weights(
+    geom: dict[str, Any],
+    cls: str,
+    dims_mm: dict[str, float],
+) -> dict[str, float]:
+    sol = _finite_float(geom.get("mask_solidity"))
+    if sol is None:
+        sol = 1.0
+    cap_hint = bool(geom.get("mask_cap_blob_hint", False))
+    d_mm = float(dims_mm.get("D", 0.0))
+    l_mm = float(dims_mm.get("L", 0.0))
+
+    if cls == "can":
+        if sol < 0.85:
+            return {"can_dented": 0.80, "can_aluminum_std": 0.20}
+        return {"can_aluminum_std": 0.90, "can_dented": 0.10}
+
+    if cls == "pet":
+        if sol < 0.85:
+            return {"pet_crushed": 0.70, "pet_thin_water": 0.20, "pet_csd_medium": 0.10}
+        if cap_hint:
+            raw = {
+                "pet_thin_water": 0.25,
+                "pet_csd_medium": 0.28,
+                "pet_thick_sports": 0.17,
+                "pet_sealed_air_spring": 0.30,
+            }
+        else:
+            raw = {
+                "pet_thin_water": 0.34,
+                "pet_csd_medium": 0.34,
+                "pet_thick_sports": 0.30,
+                "pet_sealed_air_spring": 0.02,
+            }
+        if d_mm >= 67.0 or l_mm >= 205.0:
+            raw["pet_thick_sports"] *= 1.35
+        return _normalize_weights(raw)
+
+    if cls in ("other", "general"):
+        subtype, conf, _ = classify_other_visual_subtype(geom)
+        core = (
+            "other_crumpled_paper",
+            "other_pu_sponge",
+            "other_paper_cup",
+            "other_folded_box",
+        )
+        if subtype == "other_general_unknown":
+            return _normalize_weights({k: 0.22 for k in core} | {"other_general_unknown": 0.12})
+        primary_w = 0.60 if conf == "medium" else 0.45
+        rem = 1.0 - primary_w
+        others = [k for k in core if k != subtype]
+        raw = {subtype: primary_w}
+        for k in others:
+            raw[k] = rem / len(others)
+        return _normalize_weights(raw)
+
+    return {"other_general_unknown": 1.0}
+
+
+def estimate_density_posterior(
+    geom: dict[str, Any],
+    cls_name: str | None = None,
+    *,
+    height_mm: float | None = None,
+    palpation: dict[str, Any] | None = None,
+    credible_level: float = 0.90,
+    n_quadrature: int = 25,
+) -> dict[str, Any]:
+    """Compute continuous Bayesian dual-density (shell sigma / bulk rho) mixture posterior."""
+    cls = str(cls_name or "").strip().lower()
+    if not geom or not geom.get("mask_geom_valid"):
+        return {"valid": False, "reason": "invalid_mask_geometry", "cls_name": cls}
+
+    cred = _clip(float(credible_level), 0.50, 0.99)
+    alpha_tail = 0.5 * (1.0 - cred)
+    q_probs = (alpha_tail, 0.5, 1.0 - alpha_tail)
+
+    palp_valid = bool(palpation and palpation.get("palp_valid", True))
+    w_touch_mm = _finite_float(palpation.get("w_touch_mm")) if (palp_valid and palpation is not None) else None
+
+    _, base_prof_geom = None, "cylinder"
+    if cls in ("other", "general"):
+        st_init, _, _ = classify_other_visual_subtype(geom)
+        base_prof_geom = BAYESIAN_REGIME_SPECS[st_init]["geometry_model"]
+    g3d_init = estimate_3d_geometry(
+        geom,
+        cls,
+        geometry_model=base_prof_geom,
+        height_mm=height_mm,
+        w_touch_mm=w_touch_mm,
+    )
+    if not g3d_init.get("valid"):
+        return {"valid": False, "reason": "missing_metric_width", "cls_name": cls}
+
+    prior_weights = _vision_regime_prior_weights(geom, cls, g3d_init["dims_mm"])
+
+    c_obs: float | None = None
+    rho_obs: float | None = None
+    is_rigid_obs = False
+    if palp_valid and palpation is not None:
+        c_raw = _finite_float(palpation.get("compliance_mm_per_ma"))
+        if c_raw is not None and c_raw >= 0.0:
+            c_obs = float(c_raw)
+        is_rigid_obs = bool(palpation.get("is_rigid", False))
+        rho_raw = _finite_float(palpation.get("recovery_ratio"))
+        if (not is_rigid_obs) and rho_raw is not None:
+            rho_obs = _clip(float(rho_raw), 0.0, 1.0)
+
+    has_tactile = c_obs is not None or rho_obs is not None
+    y_c = math.log(max(c_obs, 0.005)) if c_obs is not None else None
+
+    entries: list[dict[str, Any]] = []
+    for reg_key, pi_z in prior_weights.items():
+        if pi_z <= 0.0:
+            continue
+        spec = BAYESIAN_REGIME_SPECS[reg_key]
+        mass_model = spec["mass_model"]
+        geom_model = spec["geometry_model"]
+        g3d_z = estimate_3d_geometry(
+            geom,
+            cls,
+            geometry_model=geom_model,
+            height_mm=height_mm,
+            w_touch_mm=w_touch_mm,
+        )
+        if not g3d_z.get("valid"):
+            continue
+
+        prop_lo, prop_nom, prop_hi = spec["prop_range"]
+        mu0 = math.log(max(float(prop_nom), 1e-6))
+        s0 = max((math.log(max(float(prop_hi), 1e-6)) - math.log(max(float(prop_lo), 1e-6))) / (2.0 * _Z_95), 1e-4)
+
+        ln_c0 = math.log(max(float(spec["c0_mm_per_ma"]), 1e-6))
+        beta = float(spec["beta_density"])
+        tau_c = max(float(spec["tau_ln_c"]), 1e-4)
+
+        log_lik = 0.0
+        if y_c is not None:
+            prec = (1.0 / (s0 * s0)) + ((beta * beta) / (tau_c * tau_c))
+            s_post = 1.0 / math.sqrt(prec)
+            mu_post = mu0 - (s_post * s_post) * (beta / (tau_c * tau_c)) * (y_c - ln_c0)
+            marg_std = math.sqrt(tau_c * tau_c + (beta * beta) * (s0 * s0))
+            log_lik += _log_norm_pdf(y_c, ln_c0, marg_std)
+        else:
+            mu_post = mu0
+            s_post = s0
+
+        if rho_obs is not None:
+            log_lik += _log_norm_pdf(rho_obs, float(spec["rho_rec_mean"]), float(spec["rho_rec_std"]))
+
+        v_m3 = max(float(g3d_z["volume_m3"]), 1e-9)
+        s_shell_m2 = max(float(g3d_z["s_shell_m2"]), 1e-9)
+        a_eff_m2 = max(float(g3d_z["a_eff_m2"]), 1e-9)
+        a_min_m2 = max(float(g3d_z["a_min_m2"]), 1e-9)
+        a_max_m2 = max(float(g3d_z["a_max_m2"]), a_eff_m2)
+
+        if mass_model == "shell":
+            mu_ln_m_g = mu_post + math.log(s_shell_m2)
+            mu_ln_rho_eq = mu_ln_m_g - math.log(1000.0 * v_m3)
+            k_geom = (RHO_AIR_KGM3 * a_eff_m2) / (2.0 * 1e-3 * s_shell_m2)
+        else:
+            mu_ln_m_g = mu_post + math.log(1000.0 * v_m3)
+            mu_ln_rho_eq = mu_post
+            k_geom = (RHO_AIR_KGM3 * a_eff_m2) / (2.0 * v_m3)
+
+        cd_lo, cd_nom, cd_hi = spec["cd"]
+        mu_ln_cd = math.log(max(float(cd_nom), 1e-6))
+        s_ln_cd = max((math.log(max(float(cd_hi), 1e-6)) - math.log(max(float(cd_lo), 1e-6))) / (2.0 * _Z_95), 1e-4)
+
+        eta_lo = max(a_min_m2 / a_eff_m2, 0.85)
+        eta_hi = min(a_max_m2 / a_eff_m2, 1.15)
+        if eta_hi < eta_lo:
+            eta_lo = eta_hi = 1.0
+        mu_ln_eta = 0.5 * (math.log(eta_lo) + math.log(eta_hi))
+        s_ln_eta = max((math.log(eta_hi) - math.log(eta_lo)) / (2.0 * _Z_95), 1e-4)
+
+        mu_ln_k = math.log(max(k_geom, 1e-9)) + mu_ln_cd + mu_ln_eta - mu_post
+        s_ln_k = math.sqrt(s_post * s_post + s_ln_cd * s_ln_cd + s_ln_eta * s_ln_eta)
+
+        entries.append(
+            {
+                "regime": reg_key,
+                "mass_model": mass_model,
+                "geometry_model": geom_model,
+                "prior_weight": float(pi_z),
+                "log_unnorm": math.log(max(float(pi_z), 1e-18)) + log_lik,
+                "log_lik": float(log_lik),
+                "mu_post": float(mu_post),
+                "s_post": float(s_post),
+                "mu_ln_m_g": float(mu_ln_m_g),
+                "mu_ln_rho_eq": float(mu_ln_rho_eq),
+                "mu_ln_k": float(mu_ln_k),
+                "s_ln_k": float(s_ln_k),
+            }
+        )
+
+    if not entries:
+        return {"valid": False, "reason": "no_valid_regimes", "cls_name": cls}
+
+    max_lu = max(e["log_unnorm"] for e in entries)
+    exps = [math.exp(_clip(e["log_unnorm"] - max_lu, -700.0, 0.0)) for e in entries]
+    z_sum = sum(exps)
+    weights = [v / z_sum for v in exps]
+    for e, w_i in zip(entries, weights):
+        e["post_weight"] = float(w_i)
+
+    map_entry = max(entries, key=lambda e: e["post_weight"])
+    entropy = -sum(w_i * math.log(max(w_i, 1e-18)) for w_i in weights if w_i > 0.0)
+
+    k_mus = [e["mu_ln_k"] for e in entries]
+    k_sigmas = [e["s_ln_k"] for e in entries]
+    k_lo, k_med, k_hi = _mixture_lognormal_quantiles(weights, k_mus, k_sigmas, q_probs)
+    k_mean, k_std = _mixture_lognormal_moments(weights, k_mus, k_sigmas)
+    k_samples, k_weights = _mixture_lognormal_quadrature(weights, k_mus, k_sigmas, n_points=n_quadrature)
+
+    m_mus = [e["mu_ln_m_g"] for e in entries]
+    m_sigmas = [e["s_post"] for e in entries]
+    m_lo, m_med, m_hi = _mixture_lognormal_quantiles(weights, m_mus, m_sigmas, q_probs)
+    m_mean, m_std = _mixture_lognormal_moments(weights, m_mus, m_sigmas)
+
+    r_mus = [e["mu_ln_rho_eq"] for e in entries]
+    r_sigmas = [e["s_post"] for e in entries]
+    r_lo, r_med, r_hi = _mixture_lognormal_quantiles(weights, r_mus, r_sigmas, q_probs)
+    r_mean, r_std = _mixture_lognormal_moments(weights, r_mus, r_sigmas)
+
+    areal_summary: dict[str, float] | None = None
+    shell_entries = [e for e in entries if e["mass_model"] == "shell"]
+    if map_entry["mass_model"] == "shell" and shell_entries:
+        sw_sum = sum(e["post_weight"] for e in shell_entries)
+        sw = [e["post_weight"] / max(sw_sum, 1e-12) for e in shell_entries]
+        s_mus = [e["mu_post"] for e in shell_entries]
+        s_sigmas = [e["s_post"] for e in shell_entries]
+        a_lo, a_med, a_hi = _mixture_lognormal_quantiles(sw, s_mus, s_sigmas, q_probs)
+        a_mean, a_std = _mixture_lognormal_moments(sw, s_mus, s_sigmas)
+        areal_summary = {
+            "lo": round(a_lo, 2),
+            "med": round(a_med, 2),
+            "hi": round(a_hi, 2),
+            "mean": round(a_mean, 2),
+            "std": round(a_std, 2),
+        }
+
+    regime_posteriors = {
+        e["regime"]: {
+            "prior": round(e["prior_weight"], 4),
+            "posterior": round(e["post_weight"], 4),
+            "mass_model": e["mass_model"],
+            "prop_med": round(math.exp(_clip(e["mu_post"], -30.0, 30.0)), 2),
+            "prop_ln_std": round(e["s_post"], 4),
+            "k_med": round(math.exp(_clip(e["mu_ln_k"], -30.0, 30.0)), 4),
+        }
+        for e in sorted(entries, key=lambda item: item["post_weight"], reverse=True)
+    }
+
+    return {
+        "valid": True,
+        "reason": "ok",
+        "cls_name": cls,
+        "stage": "vision_plus_tactile" if has_tactile else "vision_only",
+        "credible_level": round(cred, 3),
+        "map_profile": map_entry["regime"],
+        "map_mass_model": map_entry["mass_model"],
+        "map_geometry_model": map_entry["geometry_model"],
+        "w_vis_valid": bool(g3d_init["w_vis_valid"]),
+        "entropy_nats": round(entropy, 4),
+        "has_tactile": has_tactile,
+        "tactile_used": {
+            "compliance_mm_per_ma": round(c_obs, 5) if c_obs is not None else None,
+            "recovery_ratio": round(rho_obs, 4) if rho_obs is not None else None,
+            "is_rigid": is_rigid_obs,
+        },
+        "mass_g": {
+            "lo": round(m_lo, 2),
+            "med": round(m_med, 2),
+            "hi": round(m_hi, 2),
+            "mean": round(m_mean, 2),
+            "std": round(m_std, 2),
+        },
+        "bulk_density_kg_m3": {
+            "lo": round(r_lo, 2),
+            "med": round(r_med, 2),
+            "hi": round(r_hi, 2),
+            "mean": round(r_mean, 2),
+            "std": round(r_std, 2),
+        },
+        "areal_density_g_m2": areal_summary,
+        "k_drag": {
+            "lo": round(k_lo, 4),
+            "med": round(k_med, 4),
+            "hi": round(k_hi, 4),
+            "mean": round(k_mean, 4),
+            "std": round(k_std, 4),
+            "uncertainty_ratio": round(k_hi / max(k_lo, 1e-6), 3),
+        },
+        "k_quadrature_samples": [round(float(x), 5) for x in k_samples],
+        "k_quadrature_weights": [round(float(w), 6) for w in k_weights],
+        "regime_posteriors": regime_posteriors,
+    }

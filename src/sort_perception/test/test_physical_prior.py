@@ -217,6 +217,87 @@ class TestPhysicalPrior(unittest.TestCase):
         json.dumps(bad2)
         json.dumps(good)
 
+    def test_bayesian_density_posterior_and_palpation_update(self) -> None:
+        g_pet_cap = _geom(w_mm=70.0, l_mm=215.0, solidity=0.93, cap_blob_hint=True)
+        g_pet_open = _geom(w_mm=70.0, l_mm=215.0, solidity=0.93, cap_blob_hint=False)
+
+        vis_post = pp.estimate_density_posterior(g_pet_cap, cls_name="pet")
+        self.assertTrue(vis_post["valid"])
+        self.assertFalse(vis_post["has_tactile"])
+        self.assertAlmostEqual(sum(v["posterior"] for v in vis_post["regime_posteriors"].values()), 1.0, places=3)
+        self.assertAlmostEqual(sum(vis_post["k_quadrature_weights"]), 1.0, places=5)
+        self.assertEqual(len(vis_post["k_quadrature_samples"]), 25)
+        self.assertLessEqual(vis_post["k_drag"]["lo"], vis_post["k_drag"]["med"])
+        self.assertLessEqual(vis_post["k_drag"]["med"], vis_post["k_drag"]["hi"])
+        self.assertLessEqual(vis_post["mass_g"]["lo"], vis_post["mass_g"]["med"])
+        self.assertLessEqual(vis_post["mass_g"]["med"], vis_post["mass_g"]["hi"])
+        self.assertLessEqual(vis_post["bulk_density_kg_m3"]["lo"], vis_post["bulk_density_kg_m3"]["med"])
+        self.assertLessEqual(vis_post["bulk_density_kg_m3"]["med"], vis_post["bulk_density_kg_m3"]["hi"])
+
+        # Palpation narrows PET uncertainty and disambiguates thick vs thin vs sealed air-spring
+        thick_post = pp.estimate_density_posterior(
+            g_pet_open,
+            cls_name="pet",
+            palpation={"palp_valid": True, "compliance_mm_per_ma": 0.014, "recovery_ratio": None, "is_rigid": True},
+        )
+        thin_post = pp.estimate_density_posterior(
+            g_pet_open,
+            cls_name="pet",
+            palpation={"palp_valid": True, "compliance_mm_per_ma": 0.175, "recovery_ratio": 0.22, "is_rigid": False},
+        )
+        sealed_post = pp.estimate_density_posterior(
+            g_pet_cap,
+            cls_name="pet",
+            palpation={"palp_valid": True, "compliance_mm_per_ma": 0.025, "recovery_ratio": 0.90, "is_rigid": False},
+        )
+        self.assertTrue(thick_post["has_tactile"])
+        self.assertEqual(thick_post["map_profile"], "pet_thick_sports")
+        self.assertEqual(thin_post["map_profile"], "pet_thin_water")
+        self.assertEqual(sealed_post["map_profile"], "pet_sealed_air_spring")
+        self.assertLess(thick_post["k_drag"]["uncertainty_ratio"], vis_post["k_drag"]["uncertainty_ratio"])
+        self.assertLess(thin_post["k_drag"]["uncertainty_ratio"], vis_post["k_drag"]["uncertainty_ratio"])
+        self.assertLess(thick_post["k_drag"]["med"], thin_post["k_drag"]["med"])
+        self.assertLess(sealed_post["mass_g"]["med"], thick_post["mass_g"]["med"])
+
+        # Compliance vs density monotonicity for crumpled paper
+        g_paper = _geom(w_mm=72.0, l_mm=80.0, solidity=0.79, rectangularity=0.68, wrinkle_density=0.65, chroma=5.0)
+        p_stiff = pp.estimate_density_posterior(
+            g_paper,
+            cls_name="other",
+            palpation={"palp_valid": True, "compliance_mm_per_ma": 0.020, "recovery_ratio": 0.20, "is_rigid": False},
+        )
+        p_soft = pp.estimate_density_posterior(
+            g_paper,
+            cls_name="other",
+            palpation={"palp_valid": True, "compliance_mm_per_ma": 0.140, "recovery_ratio": 0.20, "is_rigid": False},
+        )
+        self.assertGreater(p_stiff["bulk_density_kg_m3"]["med"], p_soft["bulk_density_kg_m3"]["med"])
+        self.assertLess(p_stiff["k_drag"]["med"], p_soft["k_drag"]["med"])
+
+        # Label-only mask recovery via w_touch_mm
+        g_label = _geom(w_mm=28.0, l_mm=205.0, solidity=0.95)
+        rec_post = pp.estimate_density_posterior(
+            g_label,
+            cls_name="pet",
+            palpation={"palp_valid": True, "w_touch_mm": 66.0, "compliance_mm_per_ma": 0.05, "recovery_ratio": 0.35},
+        )
+        self.assertFalse(rec_post["w_vis_valid"])
+
+        # Zero compliance / rigid boundary must remain finite and JSON-serializable
+        zero_post = pp.estimate_density_posterior(
+            _geom(w_mm=66.0, l_mm=123.0, solidity=0.98),
+            cls_name="can",
+            palpation={"palp_valid": True, "compliance_mm_per_ma": 0.0, "recovery_ratio": None, "is_rigid": True},
+        )
+        self.assertTrue(zero_post["valid"])
+        self.assertEqual(zero_post["map_profile"], "can_aluminum_std")
+        est_with_post = pp.estimate_physical_properties(_geom(w_mm=66.0, l_mm=123.0, solidity=0.98), cls_name="can")
+        self.assertIn("density_posterior", est_with_post)
+        json.dumps(zero_post)
+        json.dumps(est_with_post)
+        json.dumps(vis_post)
+        json.dumps(sealed_post)
+
 
 if __name__ == "__main__":
     unittest.main()

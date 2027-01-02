@@ -1,13 +1,14 @@
 # SPEC-400 throwing control
 
-- 버전: v0.3
-- 근거: `PLAN.md` 1.1, 2.1–2.2, 5절
+- 버전: v0.4
+- 근거: `PLAN.md` 1.1, 2.1–2.2, 4.5, 5절, [BALLISTICS_AND_CONTROL_FORMULATION.md](../docs/BALLISTICS_AND_CONTROL_FORMULATION.md)
 - REQ 영역: `PLN`, `ROB`, `GRP`
 
 ## 변경 이력
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v0.4 | 2027-01-02 | 공기저항 3D 입구 평면 RK4·국소 민감도·E0509 6축 기하 야코비안/이탈 COM 속도 역산·4축 잔차 공동 사영·RH-P12 3점 능동 촉진/원자 `FC16` 선행시간 분해·비전+촉각 이중 밀도 베이지안 사후분포 연동 수식 문서화 및 코어 모듈 반영([BALLISTICS_AND_CONTROL_FORMULATION.md](../docs/BALLISTICS_AND_CONTROL_FORMULATION.md)) |
 | v0.3 | 2026-12-21 | 임의 연속 통 위치 기준해·`W_throw∩W_verify` 작업공간·4축 잔차 공동 사영 반영. 구 `REQ-PLN-001`–`004`·`REQ-GRP-001`–`004` 폐기 후 `REQ-PLN-005`–`008`·`REQ-GRP-005`–`006`·`REQ-ROB-004` 신설(MJX·잔차 RL·편향 적응은 `SPEC-410`으로 분리) |
 | v0.2 | 2026-12-21 | 2차 압력항력 ODE(`k_eff`, RK4) 사전 모델 및 시편 공력 필터 반영 |
 | v0.1 | 2026-12-21 | 초안 작성(스플라인+DRL 능동 릴리즈) |
@@ -102,3 +103,4 @@
 - `TBD(실측 Phase 2)`: `move_spline_joint` + 상주 DRL 공존 가능 여부 및 `amovesj` 폴백 필요성.
 - `TBD(실측 Phase 2)`: E0509 실제 축별 가속도·감속 한계, DRL 관절 위상 갱신 주기/해상도, `W_throw` 실측 경계.
 - `TBD(실측 Phase 2)`: RH-P12 Mode 5 Goal Current 및 시편별 기본 선행시간 사전값 `L₀`.
+- 세부 수식·코드 매핑 및 베이지안 이중 밀도 사후분포 연동 규약: [BALLISTICS_AND_CONTROL_FORMULATION.md](../docs/BALLISTICS_AND_CONTROL_FORMULATION.md).

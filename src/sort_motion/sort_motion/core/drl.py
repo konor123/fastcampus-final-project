@@ -656,3 +656,200 @@ flange_serial_close()
 set_output_register_int(15, 250)
 """
     return validate_drl_code(code)
+
+
+def render_palpate_drl(
+    target_pulse: int,
+    i1_ma: int,
+    i2_ma: int,
+    *,
+    delta_p_cap: int = 260,
+    retract_pulse_delta: int = 45,
+    palpate_profile_vel: int | None = None,
+    final_hold_ma: int | None = None,
+    settle_s: float = 0.55,
+    retract_wait_s: float = 0.45,
+    read_timeout_s: float = READ_TIMEOUT_S,
+) -> str:
+    """Tabletop 3-point active palpation DRL (p1 -> p2 -> active retract -> p3, regs 15..23)."""
+    if not (0 <= int(target_pulse) <= 1150):
+        raise ValueError(f"target_pulse 범위 오류: {target_pulse}")
+    if not (50 <= int(i1_ma) < int(i2_ma) <= 450):
+        raise ValueError(f"전류 범위 오류: i1={i1_ma}, i2={i2_ma} (50 <= i1 < i2 <= 450)")
+    if not (10 <= int(delta_p_cap) <= 500):
+        raise ValueError(f"delta_p_cap 범위 오류: {delta_p_cap}")
+    if not (5 <= int(retract_pulse_delta) <= 200):
+        raise ValueError(f"retract_pulse_delta 범위 오류: {retract_pulse_delta}")
+    if palpate_profile_vel is not None and not (1 <= int(palpate_profile_vel) <= 65535):
+        raise ValueError(f"palpate_profile_vel 범위 오류: {palpate_profile_vel}")
+    if final_hold_ma is not None and not (50 <= int(final_hold_ma) <= 450):
+        raise ValueError(f"final_hold_ma 범위 오류: {final_hold_ma}")
+
+    set_vel_block = ""
+    if palpate_profile_vel is not None:
+        set_vel_block = (
+            f"if ok:\n"
+            f"    if not write_u32_checked(280, {int(palpate_profile_vel)}):\n"
+            f"        ok = False\n"
+            f"        status_code = 243\n"
+        )
+    hold_block = ""
+    if final_hold_ma is not None:
+        hold_block = (
+            f"if ok:\n"
+            f"    if not write_current_checked({int(final_hold_ma)}):\n"
+            f"        status_code = 246\n"
+        )
+    retract_ma = max(int(i1_ma), 180)
+    cur2_thresh = int(round(0.80 * int(i2_ma)))
+
+    code = f"""# RH-P12-RN(A) tabletop 3-point active palpation (registers 15..23).
+READ_TIMEOUT = {repr(float(read_timeout_s))}
+{DRL_MODBUS_HELPER}
+def i16(w):
+    v = w & 65535
+    if v >= 32768:
+        return v - 65536
+    return v
+
+set_output_register_int(15, 0)
+for ra in range(16, 24):
+    set_output_register_int(ra, 0)
+flange_serial_open(baudrate=57600, bytesize=DR_EIGHTBITS, parity=DR_PARITY_NONE, stopbits=DR_STOPBITS_ONE)
+flange_serial_read(READ_TIMEOUT)
+ok = True
+status_code = 250
+orig_vel = None
+mid_ram = None
+p1 = 0
+p2 = 0
+p3 = 0
+cur1 = 0
+cur2 = 0
+p2_sat = 0
+retract_ok = 0
+vel_restored = 0
+cur2_settled = 0
+
+ram0 = read_words(256, 4)
+if ram0 is None:
+    ok = False
+    status_code = 240
+elif (ram0[3] & 255) != 0:
+    ok = False
+    status_code = 245
+elif ram0[0] != 1:
+    if not write_checked([1, 6, 1, 0, 0, 1]):
+        ok = False
+        status_code = 240
+    else:
+        wait(0.22)
+
+if ok:
+    pv_words = read_words(280, 2)
+    mid_ram = read_words(276, 6)
+    if pv_words is None or mid_ram is None:
+        ok = False
+        status_code = 243
+    else:
+        orig_vel = (pv_words[0] & 65535) | ((pv_words[1] & 65535) << 16)
+
+{set_vel_block}if ok:
+    if not write_current_checked({int(i1_ma)}):
+        ok = False
+        status_code = 241
+if ok:
+    wait(0.18)
+    if not write_pos_checked({int(target_pulse)}):
+        ok = False
+        status_code = 242
+if ok:
+    wait({repr(float(settle_s))})
+    st1 = read_words(287, 5)
+    if st1 is None:
+        ok = False
+        status_code = 244
+    else:
+        cur1 = i16(st1[0])
+        p1 = (st1[3] & 65535) | ((st1[4] & 65535) << 16)
+
+if ok:
+    p_cap = p1 + {int(delta_p_cap)}
+    if p_cap > 1150:
+        p_cap = 1150
+    if not write_current_checked({int(i2_ma)}):
+        ok = False
+        status_code = 241
+if ok:
+    wait(0.18)
+    if not write_pos_checked(p_cap):
+        ok = False
+        status_code = 242
+if ok:
+    wait({repr(float(settle_s))})
+    st2 = read_words(287, 5)
+    if st2 is None:
+        ok = False
+        status_code = 244
+    else:
+        cur2 = i16(st2[0])
+        p2 = (st2[3] & 65535) | ((st2[4] & 65535) << 16)
+        if p2 >= p_cap - 2:
+            p2_sat = 1
+        if abs(cur2) >= {int(cur2_thresh)}:
+            cur2_settled = 1
+
+if ok:
+    p_ret = p1 - {int(retract_pulse_delta)}
+    if p_ret < 0:
+        p_ret = 0
+    flange_serial_write(make_atomic_open_frame({int(retract_ma)}, mid_ram, p_ret))
+    wait({repr(float(retract_wait_s))})
+    flange_serial_read(0.15)
+    retract_ok = 1
+    if not write_current_checked({int(i1_ma)}):
+        ok = False
+        status_code = 241
+if ok:
+    wait(0.18)
+    if not write_pos_checked({int(target_pulse)}):
+        ok = False
+        status_code = 242
+if ok:
+    wait({repr(float(settle_s))})
+    st3 = read_words(287, 5)
+    if st3 is None:
+        ok = False
+        status_code = 244
+    else:
+        p3 = (st3[3] & 65535) | ((st3[4] & 65535) << 16)
+
+if orig_vel is not None:
+    if write_u32_checked(280, orig_vel):
+        wait(0.05)
+        pv_chk = read_words(280, 2)
+        if pv_chk is not None:
+            got_vel = (pv_chk[0] & 65535) | ((pv_chk[1] & 65535) << 16)
+            if got_vel == orig_vel:
+                vel_restored = 1
+    if vel_restored == 0 and status_code == 250:
+        status_code = 243
+
+{hold_block}p1c = p1 & 4095
+p2c = p2 & 4095
+p3c = p3 & 4095
+c2u = cur2 & 65535
+flags = (p2_sat & 1) | ((vel_restored & 1) << 1) | ((retract_ok & 1) << 2) | ((cur2_settled & 1) << 3)
+set_output_register_int(16, p1c & 255)
+set_output_register_int(17, p2c & 255)
+set_output_register_int(18, p3c & 255)
+set_output_register_int(19, ((p1c >> 8) & 15) | (((p2c >> 8) & 15) << 4))
+set_output_register_int(20, ((p3c >> 8) & 15) | ((flags & 15) << 4))
+set_output_register_int(21, c2u & 255)
+set_output_register_int(22, (c2u >> 8) & 255)
+set_output_register_int(23, (cur1 // 4) & 255)
+flange_serial_close()
+set_output_register_int(15, status_code)
+"""
+    assert "exit(" not in code
+    return validate_drl_code(code, forbid_exit=True)

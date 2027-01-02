@@ -1,6 +1,6 @@
 # TODOs — AI 기반 쓰레기 분리배출 투척 로봇 실행 체크리스트
 
-기준 문서: `PLAN.md`, `specs/SPEC-000`–`SPEC-500`, `assets/markers/README.md`, `tools/yolo/README.md`.
+기준 문서: `PLAN.md`, `specs/SPEC-000`–`SPEC-500`, `docs/BALLISTICS_AND_CONTROL_FORMULATION.md`, `assets/markers/README.md`, `tools/yolo/README.md`.
 표기: **`[ON]`** 오프라인·개발 PC 병렬 작업, **`[OFF]`** 현장 실기 작업.
 
 ## 의존성 DAG
@@ -64,19 +64,21 @@ Phase 0 (계약 v0.2 · mock · 직결망)
 ### Step 0 — 기반 계측 선행
 
 - [ ] `[OFF]` `flange_serial_read` `timeout(1/0.5/0.35/0.25 s)` × 선대기`(0/0.25 s)` × `100`회 지연 벤치(p50/p95/최대·CRC·freshness) 및 `284..291` 워드 순서·부호·`Tick mod 32768` 정정 — 산출물: `records/bench/modbus-latency.md` / PASS: 무오류 최소 조합 확정, 호스트 기한(`15 s`) 대비 촉진 사이클 예산 산출 (`PLAN.md` 4.5)
-- [ ] `[OFF]` RH-P12 전 행정 `10`구간 양방향 실측 `w(p)`·손끝 높이 `z(p)` 보정, `grasp_z` 하한(`135 mm` 명목 간극 `−4.9 mm` 포함 전 행정 간극 검증) 및 빈손 냉·온간 기동전류 `I_empty(p, v, dir, T)` P99 계측 — 산출물: `records/calib/gripper-wp-zp.json`, `records/bench/gripper-friction.md` / PASS: 방향별 `w(p)`·`z(p)` 보정표 동결, 테이블 간섭 `0`건 (`PLAN.md` 4.5)
+- [ ] `[OFF]` RH-P12 전 행정 `10`구간 양방향 실측 `w(p)`·손끝 높이 `z(p)` 보정, `grasp_z` 하한(`135 mm` 명목 간극 `−4.9 mm` 포함 전 행정 간극 검증), 빈손 냉·온간 기동전류 `I_empty(p, v, dir, T)` P99 계측 및 `gripper_control.py` `cal_table` 주입(명목 선형식 `740 pulse = 106 mm` 대체) — 산출물: `records/calib/gripper-wp-zp.json`, `records/bench/gripper-friction.md` / PASS: 방향별 `w(p)`·`z(p)` 보정표 동결·`cal_table` 연동, 테이블 간섭 `0`건 (`PLAN.md` 4.5, `docs/BALLISTICS_AND_CONTROL_FORMULATION.md` 5.1)
 
 ### Step 1 — 비전 사전 촉진 · 안전 보완 · 2점 강성
 
 - [x] `[ON]` `sort_perception/core/mask_geometry.py` · `physical_prior.py` · `planner.py`(`evaluate_k_drag_envelope`) 구현, `vision_worker.py` 스칼라/`physical_prior` 노출(기존 `HOLD` 계약 불변), GCE 단위 테스트 `55/55`·D455F 현장 8장 ONNX·`home` PC `val 332`장 검증 완료 — 산출물: `4cbc9a2`, `records/bench/vision-material-prior-and-palpation-design-2026-12-31.md`
-- [ ] `[ON]`/`[OFF]` `workflows.py` 고정 `home_ori` yaw 해제·`J6` 비대칭 정렬·스테레오 `height_mm`·`evaluate_k_drag_envelope` 연동 및 D455F 고정 거리 `other` 실물(종이공·스펀지·종이컵·접힌 상자) 임계값 재보정 — 산출물: `src/sort_task/`, `records/bench/palpation-vision-calib.md` / PASS: 고정 yaw 해제, `other` 실물 오분류율 확인, 기존 테스트 회귀 `0`건 (`PLAN.md` 4.5)
+- [x] `[ON]` 공기저항 탄도·관절/그리퍼 제어·비전+촉각 연속 베이지안 이중 밀도 추정 수식 명세 및 오프라인 코어 모듈 구현·검증 — 산출물: `docs/BALLISTICS_AND_CONTROL_FORMULATION.md`, `specs/SPEC-400-throwing-control.md` `v0.4`, `physical_prior.py`(`BAYESIAN_REGIME_SPECS`, `estimate_density_posterior`), `ballistics.py`(3D RK4·민감도), `kinematics.py`(`6×6` 야코비안·이탈 속도 역산), `gripper_control.py`, `registers.py`/`drl.py`(`render_palpate_drl`, 레지스터 `16..23` 무손실 패킹), `planner.py`(`evaluate_posterior_landing_envelope`, `project_throw_action_4dof`, `plan_density_aware_throw`), `sort_task/core/palpation.py`(`plan_vision_tactile_throw`) / 실측: GCE 오프라인 스위트 `70/70` 통과, 비순환 의존·기존 패리티 유지
+- [ ] `[ON]`/`[OFF]` `workflows.py` 고정 `home_ori` yaw 해제·`J6` 비대칭 정렬·스테레오 `height_mm`·`evaluate_k_drag_envelope` 및 `plan_vision_tactile_throw`·`render_palpate_drl`·`decode_palpate_registers` 연동(부하 중 `FC16(275..283)` 실기 검증 후 활성화), D455F 고정 거리 `other` 실물(종이공·스펀지·종이컵·접힌 상자) 임계값 재보정 — 산출물: `src/sort_task/`, `records/bench/palpation-vision-calib.md` / PASS: 고정 yaw 해제, `other` 실물 오분류율 확인, 기존 테스트 회귀 `0`건 (`PLAN.md` 4.5, `docs/BALLISTICS_AND_CONTROL_FORMULATION.md` 6–7)
 - [ ] `[ON]`/`[OFF]` `workflows.py`·`guards.py`·`drl.py` 안전 보완(`10 mm` 저고도 무재명령 리프트·`485 mm` 선리프트 제거, 촉진 후 `Profile_Velocity` 복구 확인, 실측 `w(p)` 기반 `GRASP_TARGET_PULSE`/`pulse_ok` 창 재설정, `FC16(275..283)` 부하 중 실기 검증) — 산출물: `src/sort_motion/`, `src/sort_task/`, `records/bench/fc16-loaded.md` / PASS: 부하 중 `FC16` 정상 개방·압착 이탈 `0`건, 저속 프로파일 복사 `0`건 (`PLAN.md` 4.5, 5)
-- [ ] `[ON]`/`[OFF]` 1차 2점 강성(`w_1, w_2`, 변위 하드 상한 `p_cap`) DRL·규칙표 구현 및 캔 반복 `3σ` 문턱 `δ` 실측 — 산출물: `render_palpate_drl`, `src/sort_task/sort_task/core/palpation.py` / PASS: `c < δ` 강체 판정 일관성 확인, 얇은 PET 좌굴 손상 `0`건 (`PLAN.md` 4.5)
+- [ ] `[OFF]` 1차 2점 강성 실기 검증 및 캔 반복 `3σ` 강체 문턱 `delta_mm`(초기 `1.2 mm`) 실측·`compute_palpation_metrics` 반영 — 산출물: `records/param_changes.csv`, 실측 로그 / PASS: `c < delta_mm` 강체 판정 일관성 확인, 얇은 PET 좌굴 손상 `0`건 (`PLAN.md` 4.5, `docs/BALLISTICS_AND_CONTROL_FORMULATION.md` 5.1, 7)
 
 ### Step 2 — 3점 히스테리시스 · 12종 시편 키트 · 동기 `τ_g` · 대시보드
 
-- [ ] `[ON]`/`[OFF]` 2차 3점 히스테리시스(`w_1 → w_2 → 능동 후퇴 → 동일 I_1 재접촉 w_3`, 레지스터 `17–23` 압축 반환) 및 `6`종 원형 판정(`c, ρ`, 캡 blob 교차, `[k_lo, k_hi]` 착지 가능성 게이트) 구현 — 산출물: `src/sort_task/sort_task/core/palpation.py`, `src/sort_motion/sort_motion/core/drl.py`, 단위 시험 / PASS: `6`종 축퇴 구분(두꺼운/밀봉 얇은/캡 제거 얇은/압착 PET · 구긴 종이공 · 스펀지), `0/0` 특이점·폴백 누락 `0`건 (`PLAN.md` 4.5)
-- [ ] `[OFF]` 빈 용기·건조 투척 시편 `12`종(정상·찌그러진 `250 mL` 캔, 두꺼운/얇은 `500 mL` PET 밀봉·개봉·압착, 허리 있는 `500–600 mL` PET, 구긴 종이공 `2`종, 건조 스펀지, 빈 종이컵/접힌 `10 cm` 상자) 실기 수집, 패드·물체 동기 영상 원형별 `τ_g` 계측 및 `SPEC-410` `u_class[i]` 원형 편향 연동 — 산출물: `records/calib/palpation-kit.yaml`, `records/bench/palpation-tau-g.md` / PASS: 시편 ID 단위 holdout 평가 완료 (`PLAN.md` 1.1, 2.5, 4.5)
+- [ ] `[OFF]` `3`점 히스테리시스(`render_palpate_drl` + `decode_palpate_registers`) 실기 검증 및 `6`종 원형 판정(`c, ρ`, 캡 blob 교차, `P_in ≥ 0.80` 포락선 게이트) 현장 시험 — 산출물: 현장 실측 로그, `records/bench/palpation-step2.md` / PASS: `6`종 축퇴 구분(두꺼운/밀봉 얇은/캡 제거 얇은/압착 PET · 구긴 종이공 · 스펀지), `0/0` 특이점·폴백 누락 `0`건 (`PLAN.md` 4.5, `docs/BALLISTICS_AND_CONTROL_FORMULATION.md` 5–6)
+- [ ] `[OFF]` 빈 용기·건조 투척 시편 `12`종(정상·찌그러진 `250 mL` 캔, 두꺼운/얇은 `500 mL` PET 밀봉·개봉·압착, 허리 있는 `500–600 mL` PET, 구긴 종이공 `2`종, 건조 스펀지, 빈 종이컵/접힌 `10 cm` 상자) 실기 수집 및 파라미터 재보정: `BAYESIAN_REGIME_SPECS` 촉각 우도(`c0_mm_per_ma`, `beta_density`, `tau_ln_c`, `rho_rec_mean`, `rho_rec_std`), `ARCHETYPE_GRIPPER_POLICY` 전류/`pulse_ok`/`tau_rebound_s`(패드·물체 동기 고속 영상 실측), `compute_release_lead_time_s`(`tau_act_delay_s`, `delta_p_clear`, Stage A `drl_lag_s` 지터) 갱신, `SPEC-410` `u_class[i]` 원형 편향 연동 — 산출물: `records/calib/palpation-kit.yaml`, `records/bench/palpation-tau-g.md`, `records/param_changes.csv` / PASS: 시편 ID 단위 holdout 평가 완료 (`PLAN.md` 1.1, 2.5, 4.5, `docs/BALLISTICS_AND_CONTROL_FORMULATION.md` 2.3, 5.2, 7)
+- [ ] `[OFF]` 현장 `legionpc` 동기화 후 `colcon build --packages-select e0509_bringup sort_motion sort_perception sort_task` 및 `colcon test` 재검증 — 산출물: 현장 빌드·테스트 로그 / PASS: 빌드 오류·테스트 실패 `0`건 (`docs/BALLISTICS_AND_CONTROL_FORMULATION.md` 7)
 - [ ] `[ON]` 대시보드 "로봇이 느낀 물성 카드"(`_emit_event("PALPATE", card=...)`, 마스크 단축선·캡 썸네일, `w–I` 히스테리시스 삼각형, `c`/`ρ` 막대, 판정 원형·선정 제어값) 연동 — 산출물: `tools/dashboard/static/{app.js,index.html,style.css}` / PASS: 무효 지표 회색 표시, 실시간 이벤트 렌더링 정상 (`PLAN.md` 4.5)
 
 ---
