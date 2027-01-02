@@ -214,7 +214,7 @@ else
   SERVER_EXTRA=""
 fi
 
-setsid nohup "$SERVER_PY" "$SCRIPT_DIR/server.py" \
+setsid nohup env PYTHONPATH="$SORT_PYTHONPATH${PYTHONPATH:+:$PYTHONPATH}" "$SERVER_PY" "$SCRIPT_DIR/server.py" \
   --host 0.0.0.0 \
   --port "$PORT" \
   --project-root "$PROJECT_ROOT" \

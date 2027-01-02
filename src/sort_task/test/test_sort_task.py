@@ -257,6 +257,52 @@ class TestSortTask(unittest.TestCase):
         self.assertEqual(a_xy.target_cls, "other")
         self.assertEqual(a_xy.target_xy_mm, [410.5, -20.0])
 
+        a_sb = parser.parse_args(
+            ["scan-bins", "--mode", "full360", "--step-deg", "30", "--pitches", "mid,down", "--target-cls", "all"]
+        )
+        self.assertEqual(a_sb.cmd, "scan-bins")
+        self.assertEqual(a_sb.mode, "full360")
+        self.assertEqual(a_sb.step_deg, 30.0)
+        self.assertEqual(a_sb.pitches, "mid,down")
+        self.assertEqual(a_sb.target_cls, "all")
+
+    def test_directional_and_360_scan_poses_and_validation(self) -> None:
+        dir_spec = poses.validate_scan_bins_spec(
+            mode="directional", yaw_deg=90.0, span_deg=44.0, step_deg=22.0, pitches=("mid", "down"), target_cls="all"
+        )
+        self.assertEqual(dir_spec["mode"], "directional")
+        dir_seq = poses.build_directional_scan_poses(90.0, span_deg=44.0, pitches=("mid", "down"), step_deg=22.0)
+        self.assertTrue(all(-180.0 <= p["posj"][0] <= 180.0 for p in dir_seq))
+
+        # Wrap around +/-180 stays bounded in [-180, 180] with safe step transits through 0
+        rear_seq = poses.build_directional_scan_poses(178.0, span_deg=40.0, pitches=("mid",), step_deg=20.0)
+        for i in range(len(rear_seq)):
+            self.assertGreaterEqual(rear_seq[i]["posj"][0], -180.0)
+            self.assertLessEqual(rear_seq[i]["posj"][0], 180.0)
+            if i > 0:
+                self.assertLessEqual(abs(rear_seq[i]["posj"][0] - rear_seq[i - 1]["posj"][0]), 65.0)
+
+        full_seq = poses.build_360_scan_poses(step_deg=30.0, pitches=("mid",))
+        scan_only = [p for p in full_seq if not p["transit"]]
+        self.assertGreaterEqual(len(scan_only), 12)
+        for i in range(len(full_seq)):
+            self.assertGreaterEqual(full_seq[i]["posj"][0], -180.0)
+            self.assertLessEqual(full_seq[i]["posj"][0], 180.0)
+            if i > 0:
+                self.assertLessEqual(abs(full_seq[i]["posj"][0] - full_seq[i - 1]["posj"][0]), 65.0)
+
+        # Reject bools, NaNs, bad modes, oversized sweep counts
+        for bad_kwargs in (
+            {"mode": "invalid"},
+            {"mode": "directional", "yaw_deg": True},
+            {"mode": "directional", "yaw_deg": float("nan")},
+            {"mode": "directional", "span_deg": 200.0},
+            {"mode": "full360", "step_deg": 15.0, "pitches": ("high", "mid", "down")},
+            {"mode": "directional", "pitches": ()},
+        ):
+            with self.assertRaises(ValueError):
+                poses.validate_scan_bins_spec(**bad_kwargs)
+
 
 if __name__ == "__main__":
     unittest.main()

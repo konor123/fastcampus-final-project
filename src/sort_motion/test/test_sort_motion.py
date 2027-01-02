@@ -19,7 +19,7 @@ for _p in (str(SRC_MOTION), str(THROW_BENCH)):
 
 import common as bench_common  # noqa: E402
 import marker_can_throw as mct  # noqa: E402
-from sort_motion.core import ballistics, drl, kinematics, limits, modbus, planner, profiles, refine, registers  # noqa: E402
+from sort_motion.core import ballistics, ballistics_viz, drl, kinematics, limits, modbus, planner, profiles, refine, registers  # noqa: E402
 from sort_motion import motion_adapter  # noqa: E402
 
 
@@ -278,6 +278,71 @@ class TestSortMotion(unittest.TestCase):
             visitor.visit(tree)
             for addr in visitor.addrs:
                 self.assertLessEqual(addr, 23)
+
+    def test_fk_joint_points_and_ballistics_distribution(self) -> None:
+        q_home = [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]
+        pts = kinematics.fk_e0509_joint_points_mm(q_home)
+        self.assertEqual(len(pts), 7)
+        self.assertEqual(pts[0], [0.0, 0.0, 0.0])
+        p_fl, _ = kinematics.fk_e0509(q_home, tcp_z_offset_m=0.0)
+        p_tcp, _ = kinematics.fk_e0509(q_home, tcp_z_offset_m=limits.DEFAULT_TCP_Z_OFFSET_M)
+        np.testing.assert_allclose(pts[5], p_fl * 1000.0, atol=0.2)
+        np.testing.assert_allclose(pts[6], p_tcp * 1000.0, atol=0.2)
+
+        g_xyz = [0.101, 1.446, -0.375]
+        plan = planner.plan_whip_throw(g_xyz, k_drag=0.32, tau_lead_s=0.310, profile="long", v_eff=0.93)
+        self.assertTrue(plan["feasible"])
+        dist = ballistics_viz.compute_ballistic_distribution(
+            g_xyz,
+            plan,
+            k_drag_lo=0.22,
+            k_drag_nom=0.32,
+            k_drag_hi=0.45,
+            obj_half_width_mm=33.0,
+            include_jitter=True,
+            n_mc=120,
+        )
+        self.assertTrue(dist["feasible"])
+        self.assertIsNotNone(dist["nominal_landing_3d"])
+        land_r = math.hypot(dist["nominal_landing_3d"][0], dist["nominal_landing_3d"][1])
+        self.assertAlmostEqual(land_r, float(plan["pred_R_land_m"]), delta=0.005)
+        self.assertGreaterEqual(dist["in_bin_prob_drag"], 0.0)
+        self.assertLessEqual(dist["in_bin_prob_drag"], 1.0)
+        self.assertGreaterEqual(dist["in_bin_prob_3d"], 0.0)
+        self.assertLessEqual(dist["in_bin_prob_3d"], 1.0)
+        self.assertGreater(len(dist["quad_trajectories"]), 5)
+        self.assertGreater(len(dist["ellipse_1sigma_3d"]), 10)
+        self.assertGreater(len(dist["ellipse_2sigma_3d"]), 10)
+        self.assertEqual(len(dist["radial_density"]["pdf"]), 27)
+        self.assertEqual(len(dist["mouth_corners_3d"]), 4)
+
+        # Match planner.evaluate_posterior_landing_envelope drag probability
+        k_grid, w_grid = ballistics_viz._build_k_grid(0.22, 0.32, 0.45, None, None)
+        env = planner.evaluate_posterior_landing_envelope(
+            g_xyz, plan, 0.22, 0.32, 0.45,
+            k_samples=k_grid.tolist(), k_weights=w_grid.tolist(),
+            obj_half_width_mm=33.0, v_eff=0.93,
+        )
+        self.assertAlmostEqual(dist["in_bin_prob_drag"], env["in_bin_prob"], places=3)
+
+        # Out-of-phase override is rejected cleanly rather than silently clipped
+        bad_ov = ballistics_viz.compute_ballistic_distribution(
+            g_xyz, plan, trig_j5_override=5.0, include_jitter=False,
+        )
+        self.assertFalse(bad_ov["feasible"])
+        self.assertEqual(bad_ov["reason"], "OVERRIDE_OUT_OF_PHASE")
+
+        # Velocity scale override shifts landing range monotonically
+        low_v = ballistics_viz.compute_ballistic_distribution(
+            g_xyz, plan, vel_scale_override=0.52, include_jitter=False,
+        )
+        high_v = ballistics_viz.compute_ballistic_distribution(
+            g_xyz, plan, vel_scale_override=0.78, include_jitter=False,
+        )
+        if low_v["feasible"] and high_v["feasible"]:
+            r_lo = math.hypot(low_v["nominal_landing_3d"][0], low_v["nominal_landing_3d"][1])
+            r_hi = math.hypot(high_v["nominal_landing_3d"][0], high_v["nominal_landing_3d"][1])
+            self.assertGreater(r_hi, r_lo)
 
 
 if __name__ == "__main__":

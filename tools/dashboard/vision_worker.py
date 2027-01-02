@@ -1,6 +1,7 @@
 """Decoupled D455F capture + YOLO inference + atomic FrameBundle dataset capture."""
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import math
@@ -520,6 +521,7 @@ class FrameBundle:
     depth_stats: dict[str, Any]
     robot_snapshot: dict[str, Any] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    raw_masks: dict[int, np.ndarray] = field(default_factory=dict)
 
 
 class VisionWorker:
@@ -547,6 +549,10 @@ class VisionWorker:
         self._select_lock = threading.Lock()
         self._selected_previews: dict[str, bytes] = {}
         self._selected_order: list[str] = []
+        self._track_lock = threading.Lock()
+        self._next_track_id = 1
+        self._tracks: dict[int, dict[str, Any]] = {}
+        self._recent_bundles: collections.deque[FrameBundle] = collections.deque(maxlen=15)
 
         self._cfg_lock = threading.Lock()
         self._config = {
@@ -1016,6 +1022,48 @@ class VisionWorker:
                     cv2.putText(canvas, label, (cx - 40, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.55, mcolor, 2)
         return canvas
 
+    def _assign_track_ids(self, evaluated: list[dict[str, Any]], frame_id: int) -> None:
+        with self._track_lock:
+            used_tids: set[int] = set()
+            for ev in evaluated:
+                cls_name = str(ev.get("cls_name") or "")
+                xyxy = [float(v) for v in ev["xyxy"]]
+                cx, cy = 0.5 * (xyxy[0] + xyxy[2]), 0.5 * (xyxy[1] + xyxy[3])
+                best_tid: int | None = None
+                best_score = -1.0
+                for tid, tr in self._tracks.items():
+                    if tid in used_tids or tr["cls_name"] != cls_name:
+                        continue
+                    iou = compute_iou(xyxy, tr["xyxy"])
+                    dist = math.hypot(cx - tr["cx"], cy - tr["cy"])
+                    if iou >= 0.30 or dist <= 75.0:
+                        score = iou + max(0.0, 1.0 - dist / 150.0) * 0.5
+                        if score > best_score:
+                            best_score = score
+                            best_tid = tid
+                if best_tid is None:
+                    best_tid = self._next_track_id
+                    self._next_track_id += 1
+                used_tids.add(best_tid)
+                self._tracks[best_tid] = {
+                    "cls_name": cls_name,
+                    "xyxy": xyxy,
+                    "cx": cx,
+                    "cy": cy,
+                    "last_frame_id": frame_id,
+                    "missed": 0,
+                }
+                ev["track_id"] = int(best_tid)
+
+            stale_tids: list[int] = []
+            for tid, tr in self._tracks.items():
+                if tid not in used_tids:
+                    tr["missed"] = int(tr.get("missed", 0)) + 1
+                    if tr["missed"] > 10:
+                        stale_tids.append(tid)
+            for tid in stale_tids:
+                self._tracks.pop(tid, None)
+
     def _infer_loop(self) -> None:
         fps_t0 = time.monotonic()
         fps_n = 0
@@ -1057,6 +1105,12 @@ class VisionWorker:
             overlay_bgr = self._draw_overlay(frame.color_bgr, raw_dets, evaluated, markers, cfg)
             depth_vis, depth_stats = self._colorize_depth(frame.depth_u16, frame.depth_scale)
 
+            raw_dets_filtered = [
+                d
+                for d in sorted(raw_dets, key=lambda d: float(d["conf"]), reverse=True)
+                if float(d["conf"]) >= 0.05
+            ]
+            raw_masks: dict[int, np.ndarray] = {}
             robot_snap = self.robot_snapshot_fn() if self.robot_snapshot_fn else None
             ready, T_bc_now, _ = check_table_view_ready(robot_snap, self._t_ee_cam)
             for idx_d, ev in enumerate(evaluated):
@@ -1065,6 +1119,10 @@ class VisionWorker:
                 ev["det_idx"] = idx_d
                 ev["cx"] = round(cx, 1)
                 ev["cy"] = round(cy, 1)
+                if idx_d < len(raw_dets_filtered):
+                    mk = raw_dets_filtered[idx_d].get("mask_full")
+                    if mk is not None:
+                        raw_masks[idx_d] = mk
                 if ready and T_bc_now is not None:
                     z_est_mm = DEFAULT_Z_TABLE_MM + float(CLASS_NOMINAL_HEIGHT_MM.get(str(ev.get("cls_name")), 70.0))
                     proj = project_pixel_to_table_xy(
@@ -1109,6 +1167,8 @@ class VisionWorker:
                         }
                     )
 
+            self._assign_track_ids(evaluated, frame.frame_id)
+
             # Encode once outside locks so all MJPEG viewers share identical bytes.
             ok_ov, ov_buf = cv2.imencode(".jpg", overlay_bgr, enc_params)
             ok_rw, rw_buf = cv2.imencode(".jpg", frame.color_bgr, enc_params)
@@ -1137,9 +1197,11 @@ class VisionWorker:
                 markers=markers,
                 depth_stats=depth_stats,
                 robot_snapshot=robot_snap,
+                raw_masks=raw_masks,
             )
             with self._bundle_cond:
                 self._bundle = bundle
+                self._recent_bundles.append(bundle)
                 self._bundle_cond.notify_all()
 
             fps_n += 1
@@ -1233,18 +1295,35 @@ class VisionWorker:
         st["models"] = [{"key": m["key"], "label": m["label"]} for m in self.models]
         return st
 
+    def _get_bundle_for_selection(self, frame_id: int | None) -> tuple[FrameBundle | None, FrameBundle | None]:
+        with self._bundle_cond:
+            latest = self._bundle
+            matched = None
+            if frame_id is not None:
+                fid = int(frame_id)
+                for b in reversed(self._recent_bundles):
+                    if b.frame_id == fid:
+                        age = max(0.0, time.monotonic() - b.t_capture_mono)
+                        if age <= STALE_AFTER_S + 1.0:
+                            matched = b
+                        break
+            return (matched or latest), latest
+
     def select_detection_at_pixel(
         self,
         u: float | None = None,
         v: float | None = None,
         det_idx: int | None = None,
+        frame_id: int | None = None,
+        track_id: int | None = None,
+        tol_px: float = 28.0,
         robot_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        bundle = self.get_latest_bundle()
+        bundle, latest = self._get_bundle_for_selection(frame_id)
         if bundle is None:
             raise ValueError("영상 프레임이 없습니다.")
         age = max(0.0, time.monotonic() - bundle.t_capture_mono)
-        if age > STALE_AFTER_S:
+        if age > STALE_AFTER_S + 1.0:
             raise ValueError("카메라 프레임이 지연(STALE) 상태입니다.")
         if bundle.serial != ALLOWED_SERIAL:
             raise ValueError("허용되지 않은 카메라 시리얼입니다.")
@@ -1255,11 +1334,27 @@ class VisionWorker:
             raise ValueError(f"현재 로봇 자세에서는 작업대 좌표를 확정할 수 없습니다 ({reason}).")
 
         cfg = self.get_config()
-        min_sel_conf = min(float(cfg["conf_thresh"]), 0.45)
+        min_sel_conf = float(cfg["conf_thresh"])
         dets = bundle.detections
         chosen: dict[str, Any] | None = None
+        overlapping_cands: list[dict[str, Any]] = []
 
-        if det_idx is not None:
+        if track_id is not None:
+            tid_want = int(track_id)
+            for d in dets:
+                if int(d.get("track_id", -1)) == tid_want:
+                    chosen = d
+                    break
+            if chosen is None and latest is not None and latest is not bundle:
+                for d in latest.detections:
+                    if int(d.get("track_id", -1)) == tid_want:
+                        bundle = latest
+                        dets = latest.detections
+                        chosen = d
+                        break
+            if chosen is None:
+                raise ValueError("선택한 트랙을 최신 프레임에서 찾을 수 없습니다.")
+        elif det_idx is not None:
             target_idx = int(det_idx)
             for d in dets:
                 if int(d.get("det_idx", -1)) == target_idx:
@@ -1274,27 +1369,55 @@ class VisionWorker:
             h, w = bundle.raw_bgr.shape[:2]
             if not (0.0 <= px_u <= float(w) and 0.0 <= px_v <= float(h)):
                 raise ValueError("클릭 좌표가 영상 범위를 벗어났습니다.")
-            containing: list[tuple[float, dict[str, Any]]] = []
+            iu = min(w - 1, max(0, int(round(px_u))))
+            iv = min(h - 1, max(0, int(round(px_v))))
+            tol_use = min(80.0, max(12.0, float(tol_px)))
+
+            mask_hits: list[tuple[int, dict[str, Any]]] = []
+            box_hits: list[tuple[float, dict[str, Any]]] = []
             nearest: list[tuple[float, dict[str, Any]]] = []
             for d in dets:
                 if float(d.get("conf", 0.0)) < min_sel_conf:
                     continue
+                d_idx = int(d.get("det_idx", -1))
+                mk = bundle.raw_masks.get(d_idx)
+                if mk is not None and mk.shape == (h, w) and bool(mk[iv, iu]):
+                    mask_hits.append((int(d.get("mask_area_px") or int(mk.sum())), d))
                 x1, y1, x2, y2 = [float(val) for val in d["xyxy"]]
                 if x1 <= px_u <= x2 and y1 <= px_v <= y2:
                     area = max(1.0, (x2 - x1) * (y2 - y1))
-                    containing.append((area, d))
+                    box_hits.append((area, d))
                 else:
                     dx = max(0.0, x1 - px_u, px_u - x2)
                     dy = max(0.0, y1 - px_v, px_v - y2)
                     dist_px = math.hypot(dx, dy)
-                    if dist_px <= 28.0:
+                    if dist_px <= tol_use:
                         nearest.append((dist_px, d))
-            if containing:
-                containing.sort(key=lambda item: item[0])
-                chosen = containing[0][1]
+            if mask_hits:
+                mask_hits.sort(key=lambda item: item[0])
+                chosen = mask_hits[0][1]
+                overlap_src = [item[1] for item in mask_hits]
+            elif box_hits:
+                box_hits.sort(key=lambda item: item[0])
+                chosen = box_hits[0][1]
+                overlap_src = [item[1] for item in box_hits]
             elif nearest:
                 nearest.sort(key=lambda item: item[0])
-                chosen = nearest[0][1]
+                if len(nearest) == 1 or (nearest[1][0] - nearest[0][0]) >= 8.0:
+                    chosen = nearest[0][1]
+                overlap_src = []
+            else:
+                overlap_src = []
+            if len(overlap_src) > 1:
+                overlapping_cands = [
+                    {
+                        "track_id": item.get("track_id"),
+                        "det_idx": item.get("det_idx"),
+                        "cls_name": str(item.get("cls_name")),
+                        "conf": float(item.get("conf", 0.0)),
+                    }
+                    for item in overlap_src
+                ]
             if chosen is None:
                 raise ValueError("클릭 위치에 선택 가능한 객체가 없습니다.")
 
@@ -1342,9 +1465,25 @@ class VisionWorker:
                     old = self._selected_order.pop(0)
                     self._selected_previews.pop(old, None)
 
+        pp = chosen.get("physical_prior") if isinstance(chosen.get("physical_prior"), dict) else None
+        pp_summary = (
+            {
+                "material_profile": pp.get("material_profile"),
+                "dims_mm": pp.get("dims_mm"),
+                "mass_est_g": pp.get("mass_est_g"),
+                "k_drag_lo": pp.get("k_drag_lo"),
+                "k_drag_est": pp.get("k_drag_est"),
+                "k_drag_hi": pp.get("k_drag_hi"),
+                "needs_palpation_for_throw": bool(pp.get("needs_palpation_for_throw", False)),
+            }
+            if pp and pp.get("valid")
+            else None
+        )
+
         return {
             "select_id": sel_id,
             "frame_id": bundle.frame_id,
+            "track_id": chosen.get("track_id"),
             "det_idx": int(chosen.get("det_idx", 0)),
             "cls_name": cls_name,
             "conf": float(chosen["conf"]),
@@ -1352,6 +1491,11 @@ class VisionWorker:
             "cx": round(cx, 1),
             "cy": round(cy, 1),
             "est_base_xy_mm": [est_x, est_y],
+            "mask_grasp_base_xy_mm": chosen.get("mask_grasp_base_xy_mm"),
+            "mask_w_vis_mm": chosen.get("mask_w_vis_mm"),
+            "mask_yaw_rad": chosen.get("mask_yaw_rad"),
+            "physical_prior": pp_summary,
+            "overlapping_candidates": overlapping_cands,
             "in_grasp_zone": in_zone,
             "min_same_class_dist_mm": min_same_dist,
             "ambiguous_neighbor": bool(min_same_dist is not None and min_same_dist < 110.0),

@@ -56,7 +56,21 @@ from sort_perception.core.can_locator import (
 )
 from sort_perception.core.geometry import fuse_poses, marker_to_mouth_T, pixel_ray_base, project_pixel_to_z
 from sort_task.bench.landing_cam import LandingCamRecorder
-from sort_task.bench.poses import SCAN_Y_POSES, VERIFY_FLANGE_XYZ_MM
+from sort_task.bench.poses import (
+    SCAN_Y_POSES,
+    VERIFY_FLANGE_XYZ_MM,
+    build_360_scan_poses,
+    build_directional_scan_poses,
+    build_safe_j1_transit_waypoints,
+    validate_scan_bins_spec,
+)
+
+TAG_ID_TO_CLASS: dict[int, str] = {0: "pet", 1: "can", 2: "other"}
+BIN_DEFAULT_PHYSICS: dict[str, dict[str, Any]] = {
+    "pet": {"profile": "long", "k_drag": 0.25, "v_eff": 0.96, "tau_lead_s": 0.305},
+    "can": {"profile": "long", "k_drag": 0.32, "v_eff": 0.93, "tau_lead_s": 0.310},
+    "other": {"profile": "auto", "k_drag": 0.25, "v_eff": 0.96, "tau_lead_s": 0.305},
+}
 from sort_task.core.guards import (
     evaluate_grasp_verify,
     evaluate_preflight_dashboard,
@@ -282,6 +296,259 @@ def run_scan_bin(args) -> int:
         rclpy.shutdown()
 
 
+def _is_better_tag_obs(cand: dict[str, Any], prev: dict[str, Any]) -> bool:
+    c_key = (int(cand["frame_count"]), -float(cand["reproj_px_mean"]), float(cand["min_edge_px"]))
+    p_key = (int(prev["frame_count"]), -float(prev["reproj_px_mean"]), float(prev["min_edge_px"]))
+    return c_key > p_key
+
+
+def run_scan_bins(args) -> int:
+    import rclpy
+
+    spec = validate_scan_bins_spec(
+        mode=args.mode,
+        yaw_deg=args.yaw_deg,
+        span_deg=args.span_deg,
+        step_deg=args.step_deg,
+        pitches=args.pitches,
+        target_cls=args.target_cls,
+    )
+    seq = (
+        build_360_scan_poses(step_deg=spec["step_deg"], pitches=spec["pitches"])
+        if spec["mode"] == "full360"
+        else build_directional_scan_poses(
+            yaw_deg=spec["yaw_deg"],
+            span_deg=spec["span_deg"],
+            pitches=spec["pitches"],
+            step_deg=spec["step_deg"],
+        )
+    )
+    target_ids = (
+        [CLASS_TAG_IDS[spec["target_cls"]]]
+        if spec["target_cls"] != "all"
+        else [0, 1, 2]
+    )
+    target_id_set = set(target_ids)
+    cache_dir = Path(args.cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(cache_dir, 0o700)
+    except OSError:
+        pass
+
+    cal = load_verified_calibration(args.cal_dir)
+    rclpy.init()
+    node = rclpy.create_node("marker_scan_bins")
+    try:
+        bot = DoosanBenchClient(node, args.ns)
+        rec = JointStateRecorder(node, args.ns)
+        with LocalDashboardClient(port=args.dashboard_port, pin_file=args.pin_file) as dash:
+            job_id = getattr(args, "dashboard_job_id", None)
+            preflight_check(bot, dash, dashboard_job_id=job_id)
+            _emit_event(
+                "PREFLIGHT",
+                f"통 탐색 사전 점검 완료 ({spec['mode']})",
+                mode=spec["mode"],
+                target_cls=spec["target_cls"],
+                pose_total=spec["scan_pose_count"],
+            )
+
+            q_now0 = bot.get_current_posj()
+            if seq:
+                for wp in build_safe_j1_transit_waypoints(q_now0[0], seq[0]["posj"][0]):
+                    move_joint_settled(bot, rec, node, rclpy, wp, vel=20.0, acc=40.0)
+
+            best_by_tag: dict[int, dict[str, Any]] = {}
+            diag_notes: list[dict[str, Any]] = []
+            scan_idx = 0
+            scan_total = spec["scan_pose_count"]
+            cur_j1 = float(q_now0[0])
+
+            for item in seq:
+                q_scan = item["posj"]
+                if item["transit"]:
+                    move_joint_settled(bot, rec, node, rclpy, q_scan, vel=20.0, acc=40.0)
+                    cur_j1 = float(q_scan[0])
+                    continue
+
+                scan_idx += 1
+                found_names = sorted(TAG_ID_TO_CLASS[tid] for tid in best_by_tag if tid in TAG_ID_TO_CLASS)
+                _emit_event(
+                    "SCAN",
+                    f"통 탐색 {scan_idx}/{scan_total}: J1={item['yaw_deg']:.0f}° ({item['pitch']})",
+                    pose_idx=scan_idx,
+                    pose_total=scan_total,
+                    pose_name=item["name"],
+                    yaw_deg=item["yaw_deg"],
+                    pitch=item["pitch"],
+                    found_bins=found_names,
+                )
+                move_joint_settled(bot, rec, node, rclpy, q_scan, vel=20.0, acc=40.0)
+                time.sleep(0.35)
+                q_now = bot.get_current_posj()
+                cur_j1 = float(q_now[0])
+                px_now = bot.get_current_posx()
+                pos_err, rot_err = check_posx_vs_fk(px_now, q_now)
+                T_base_ee = posx_to_T(px_now)
+                T_base_cam = T_base_ee @ cal["T_ee_cam"]
+
+                st_f = dash.wait_fresh_state(min_advances=2, timeout_s=4.0)
+                frames = dash.grab_distinct_raw_frames(n=10, min_frame_id=int(st_f["vision"]["frame_id"]), timeout_s=6.0)
+                q_after = bot.get_current_posj()
+                drift = max(abs(a - b) for a, b in zip(q_now, q_after))
+                if drift > 0.5:
+                    raise RuntimeError(f"탐색 중 관절 흔들림 감지: {drift:.2f} deg")
+
+                per_id: dict[int, list[dict[str, Any]]] = {}
+                for _, img in frames:
+                    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                    dets = detect_apriltag_36h11(gray, cal["K"], cal["dist"], tag_size_m=args.tag_size_m)
+                    for d in dets:
+                        per_id.setdefault(d["id"], []).append(d)
+
+                counts = {str(k): len(v) for k, v in per_id.items()}
+                diag_notes.append({"pose": item["name"], "yaw_deg": item["yaw_deg"], "pitch": item["pitch"], "apriltag_counts": counts})
+
+                for tid, obs_list in per_id.items():
+                    if tid not in target_id_set or len(obs_list) < 8:
+                        continue
+                    T_cm_list = [d["T_cam_marker"] for d in obs_list]
+                    T_cm_fused, stats = fuse_poses(T_cm_list)
+                    T_base_marker = T_base_cam @ T_cm_fused
+                    T_base_mouth = T_base_marker @ marker_to_mouth_T(args.mouth_dy_m, args.mouth_dz_m)
+                    reproj_mean = float(np.mean([d["reproj_px"] for d in obs_list]))
+                    edge_min = float(np.min([d["min_edge_px"] for d in obs_list]))
+                    margin_min = float(np.min([d["min_margin_px"] for d in obs_list]))
+                    cand = {
+                        "pose_name": item["name"],
+                        "pose_posj_deg": q_now,
+                        "pose_posx_mm_deg": px_now,
+                        "px_vs_fk_err": {"pos_mm": round(pos_err, 3), "rot_deg": round(rot_err, 3)},
+                        "tag_id": tid,
+                        "frame_count": len(obs_list),
+                        "all_detected_counts": counts,
+                        "tag_size_m": float(args.tag_size_m),
+                        "mouth_dy_m": float(args.mouth_dy_m),
+                        "mouth_dz_m": float(args.mouth_dz_m),
+                        "fuse_stats": stats,
+                        "reproj_px_mean": round(reproj_mean, 3),
+                        "min_edge_px": round(edge_min, 1),
+                        "min_margin_px": round(margin_min, 1),
+                        "marker_up_z": round(float(T_base_marker[2, 1]), 4),
+                        "marker_normal_base": [round(float(x), 4) for x in T_base_marker[:3, 2]],
+                        "marker_pos_base_m": [round(float(x), 4) for x in T_base_marker[:3, 3]],
+                        "T_base_cam": T_base_cam.tolist(),
+                        "T_base_marker": T_base_marker.tolist(),
+                        "T_base_mouth": T_base_mouth.tolist(),
+                        "g_xyz_m": [round(float(x), 4) for x in T_base_mouth[:3, 3]],
+                        "overlay_img": draw_bin_overlay(
+                            frames[-1][1], cal["K"], cal["dist"], T_base_cam, T_base_marker, T_base_mouth, tid, args.tag_size_m
+                        ),
+                    }
+                    prev = best_by_tag.get(tid)
+                    if prev is None or _is_better_tag_obs(cand, prev):
+                        best_by_tag[tid] = cand
+
+                # Early exit when single target is sharply captured, or all 3 tags captured cleanly.
+                if spec["target_cls"] != "all":
+                    tid_want = CLASS_TAG_IDS[spec["target_cls"]]
+                    if tid_want in best_by_tag and float(best_by_tag[tid_want]["reproj_px_mean"]) <= 2.5:
+                        break
+                elif len(best_by_tag) == len(target_id_set) and all(
+                    float(best_by_tag[t]["reproj_px_mean"]) <= 2.5 for t in target_id_set
+                ):
+                    break
+
+            _emit_event("RETURN_HOME", "HOME 자세 복귀 중", found_bins=sorted(TAG_ID_TO_CLASS[t] for t in best_by_tag if t in TAG_ID_TO_CLASS))
+            for wp in build_safe_j1_transit_waypoints(cur_j1, 0.0):
+                move_joint_settled(bot, rec, node, rclpy, wp, vel=20.0, acc=40.0)
+            move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            per_bin: dict[str, Any] = {}
+            found_bins: list[str] = []
+            missing_bins: list[str] = []
+            for tid in target_ids:
+                cls_name = TAG_ID_TO_CLASS[tid]
+                obs = best_by_tag.get(tid)
+                if obs is None:
+                    missing_bins.append(cls_name)
+                    per_bin[cls_name] = {"found": False, "tag_id": tid}
+                    continue
+                found_bins.append(cls_name)
+                ov_path = cache_dir / f"scan_{cls_name}_overlay.png"
+                sc_path = cache_dir / f"scan_{cls_name}_result.json"
+                sa_path = cache_dir / f"stage_a_{cls_name}_result.json"
+                ov_img = obs.pop("overlay_img")
+                cv2.imwrite(str(ov_path), ov_img)
+                phys = BIN_DEFAULT_PHYSICS[cls_name]
+                plan = plan_whip_throw(
+                    obs["g_xyz_m"],
+                    k_drag=phys["k_drag"],
+                    tau_lead_s=phys["tau_lead_s"],
+                    profile=phys["profile"],
+                    v_eff=phys["v_eff"],
+                )
+                doc = {
+                    "ts": now_iso,
+                    "found": True,
+                    "scan": obs,
+                    "plan_preview": plan,
+                    "diag": diag_notes,
+                    "overlay_path": str(ov_path),
+                }
+                _atomic_write_text(sc_path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+                try:
+                    os.chmod(sc_path, 0o600)
+                except OSError:
+                    pass
+                if sa_path.exists():
+                    try:
+                        sa_path.unlink()
+                    except OSError:
+                        pass
+                per_bin[cls_name] = {
+                    "found": True,
+                    "tag_id": tid,
+                    "pose_name": obs["pose_name"],
+                    "reproj_px_mean": obs["reproj_px_mean"],
+                    "g_xyz_m": obs["g_xyz_m"],
+                    "j1_throw_deg": plan.get("j1_throw_deg"),
+                    "throw_feasible": bool(plan.get("feasible")),
+                    "reason": plan.get("detail") or plan.get("reason"),
+                    "overlay_path": str(ov_path),
+                }
+
+            status = "no_detection" if not found_bins else ("completed" if not missing_bins else "partial")
+            summary = {
+                "ts": now_iso,
+                "mode": spec["mode"],
+                "status": status,
+                "found_bins": found_bins,
+                "missing_bins": missing_bins,
+                "per_bin": per_bin,
+                "diag": diag_notes,
+            }
+            if args.out_json is not None:
+                _atomic_write_text(Path(args.out_json), json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+            _emit_event(
+                "DONE",
+                f"통 탐색 완료 ({len(found_bins)}/{len(target_ids)} 발견): {', '.join(b.upper() for b in found_bins) or '없음'}",
+                ok=True,
+                status=status,
+                found_bins=found_bins,
+                missing_bins=missing_bins,
+                per_bin=per_bin,
+                pose_idx=scan_idx,
+                pose_total=scan_total,
+            )
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            return 0
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
 def run_stage_a(args) -> int:
     import rclpy
 
@@ -357,6 +624,9 @@ def run_stage_a(args) -> int:
                 "mouth_dy_m": dy,
                 "mouth_dz_m": dz,
                 "g_xyz_m": [round(v, 4) for v in g_xyz],
+                "marker_pos_base_m": scan.get("marker_pos_base_m"),
+                "marker_normal_base": scan.get("marker_normal_base"),
+                "T_base_mouth": T_base_mouth.tolist(),
                 "initial_plan": plan,
                 "stage_a": {k: v for k, v in res.items() if k not in ("times_rel", "posj")},
                 "stage_a_csv": str(csv_path),
@@ -707,19 +977,26 @@ def run_pick_and_throw(args) -> int:
             write_joint_csv(csv_path, throw_res["times_rel"], throw_res["posj"])
 
             _emit_event("POST_VERIFY", "투척 후 통·작업대 영상 확인 중")
-            scan_pose = sa_doc["scan_pose_posj_deg"]
+            scan_pose = sa_doc.get("scan_pose_posj_deg")
             if plan.get("profile") == "long":
                 move_joint_settled(bot, rec, node, rclpy, wps["p_return_mid"], vel=20.0, acc=40.0)
+                cur_post_j1 = float(wps["p_return_mid"][0])
             else:
                 move_joint_settled(bot, rec, node, rclpy, wps["p_pre_start"], vel=20.0, acc=40.0)
-            move_joint_settled(bot, rec, node, rclpy, scan_pose, vel=20.0, acc=40.0)
-            time.sleep(0.45)
-            st_pb = dash.wait_fresh_state(min_advances=2, timeout_s=4.0)
-            _, img_bin = dash.grab_raw_snapshot()
-            cv2.imwrite("/tmp/post_throw_bin.jpg", img_bin)
+                cur_post_j1 = float(wps["p_pre_start"][0])
+            if isinstance(scan_pose, list) and len(scan_pose) == 6 and 40.0 <= float(scan_pose[0]) <= 140.0:
+                move_joint_settled(bot, rec, node, rclpy, scan_pose, vel=20.0, acc=40.0)
+                cur_post_j1 = float(scan_pose[0])
+                time.sleep(0.45)
+                st_pb = dash.wait_fresh_state(min_advances=2, timeout_s=4.0)
+                _, img_bin = dash.grab_raw_snapshot()
+                cv2.imwrite("/tmp/post_throw_bin.jpg", img_bin)
+            else:
+                st_pb = dash.wait_fresh_state(min_advances=1, timeout_s=4.0)
 
             _emit_event("RETURN_HOME", "HOME 자세 복귀 중")
-            move_joint_settled(bot, rec, node, rclpy, TRANS_HOME_TO_Y, vel=20.0, acc=40.0)
+            for wp in build_safe_j1_transit_waypoints(cur_post_j1, 0.0):
+                move_joint_settled(bot, rec, node, rclpy, wp, vel=20.0, acc=40.0)
             move_joint_settled(bot, rec, node, rclpy, HOME_POSJ, vel=20.0, acc=40.0)
             time.sleep(0.45)
             dash.wait_fresh_state(min_advances=2, timeout_s=4.0)

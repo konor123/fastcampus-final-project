@@ -9,8 +9,10 @@ as direct LAN / Tailscale HTTP.
 from __future__ import annotations
 
 import argparse
+import collections
 import http.client
 import json
+import math
 import mimetypes
 import os
 import signal
@@ -27,9 +29,12 @@ from pathlib import Path
 from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+for _p in (_REPO_ROOT, _REPO_ROOT / "src" / "sort_motion", _REPO_ROOT / "src" / "sort_perception"):
+    _ps = str(_p)
+    if _ps not in sys.path:
+        sys.path.insert(0, _ps)
 
+from sort_motion.core.ballistics_viz import compute_ballistic_distribution  # noqa: E402
 from tools.dashboard.auth_lock import (  # noqa: E402
     AuditLog,
     AuthError,
@@ -135,6 +140,27 @@ class BridgeClient:
             return 503, {"ok": False, "code": "bridge_unavailable", "message": f"로봇 브리지 통신 실패: {exc}"}
 
 
+_CLASS_DEFAULT_PRIOR: dict[str, dict[str, float]] = {
+    "pet": {"k_drag_lo": 0.14, "k_drag_est": 0.25, "k_drag_hi": 0.40, "half_w_mm": 34.0},
+    "can": {"k_drag_lo": 0.20, "k_drag_est": 0.32, "k_drag_hi": 0.48, "half_w_mm": 33.0},
+    "other": {"k_drag_lo": 0.14, "k_drag_est": 0.25, "k_drag_hi": 0.44, "half_w_mm": 38.0},
+}
+
+
+def _opt_finite_float(raw: Any, name: str, lo: float, hi: float) -> float | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        raise AuthError(400, "invalid_param", f"{name} 값이 bool일 수 없습니다.")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise AuthError(400, "invalid_param", f"{name} 값이 숫자가 아닙니다.") from exc
+    if not math.isfinite(val) or not (lo <= val <= hi):
+        raise AuthError(400, "param_out_of_range", f"{name}={val} 값이 허용 범위 [{lo}, {hi}] 밖입니다.")
+    return val
+
+
 class DashboardApp:
     def __init__(
         self,
@@ -155,6 +181,8 @@ class DashboardApp:
         self.sse_sem = threading.BoundedSemaphore(MAX_SSE_CLIENTS)
         self._stop_event = threading.Event()
         self._bg_thread: threading.Thread | None = None
+        self._ballistics_cache_lock = threading.Lock()
+        self._ballistics_cache: collections.OrderedDict[str, dict[str, Any]] = collections.OrderedDict()
 
     def start(self) -> None:
         self.vision.start()
@@ -177,6 +205,205 @@ class DashboardApp:
             elif not st.get("bridge_online", False):
                 self.lock.force_disarm("로봇 브리지 연결이 끊어져 자동 무장 해제되었습니다.")
             time.sleep(0.5)
+
+    def compute_ballistics_3d(self, payload: dict[str, Any]) -> dict[str, Any]:
+        robot_st = self.bridge.cached_status()
+        bins = robot_st.get("sort_bins") or {}
+        if not bins and robot_st.get("bridge_online"):
+            robot_st = self.bridge.poll_status()
+            bins = robot_st.get("sort_bins") or {}
+
+        # Resolve target detection (prefer track_id in current bundle)
+        track_id = payload.get("track_id")
+        det_idx = payload.get("det_idx")
+        bundle = self.vision.get_latest_bundle()
+        det_match: dict[str, Any] | None = None
+        if bundle is not None:
+            if track_id is not None:
+                try:
+                    tid_w = int(track_id)
+                    det_match = next((d for d in bundle.detections if int(d.get("track_id", -1)) == tid_w), None)
+                except (TypeError, ValueError):
+                    det_match = None
+            elif det_idx is not None:
+                try:
+                    didx_w = int(det_idx)
+                    det_match = next((d for d in bundle.detections if int(d.get("det_idx", -1)) == didx_w), None)
+                except (TypeError, ValueError):
+                    det_match = None
+
+        raw_tcls = str(payload.get("target_cls") or "").strip().lower()
+        target_cls = (
+            str(det_match.get("cls_name")).lower()
+            if det_match is not None and det_match.get("cls_name")
+            else (raw_tcls if raw_tcls in _CLASS_DEFAULT_PRIOR else "")
+        )
+        raw_dest = str(payload.get("dest_bin_cls") or "").strip().lower()
+        if raw_dest in ("pet", "can", "other"):
+            dest_bin_cls = raw_dest
+        elif target_cls in ("pet", "can", "other"):
+            dest_bin_cls = target_cls
+        else:
+            dest_bin_cls = next(
+                (c for c in ("can", "pet", "other") if (bins.get(c) or {}).get("stage_a_ready")),
+                next((c for c in ("can", "pet", "other") if (bins.get(c) or {}).get("scan_ready")), "can"),
+            )
+
+        if target_cls not in _CLASS_DEFAULT_PRIOR:
+            target_cls = dest_bin_cls
+
+        bin_info = bins.get(dest_bin_cls) or {}
+        bins_3d: dict[str, Any] = {}
+        for bcls in ("pet", "can", "other"):
+            bi = bins.get(bcls) or {}
+            bins_3d[bcls] = {
+                "tag_id": bi.get("tag_id"),
+                "scan_ready": bool(bi.get("scan_ready")),
+                "stage_a_ready": bool(bi.get("stage_a_ready")),
+                "stale_stage_a": bool(bi.get("stale_stage_a")),
+                "in_throw_sector": bool(bi.get("in_throw_sector")),
+                "throw_feasible": bool(bi.get("throw_feasible")),
+                "plan_source": bi.get("plan_source") or "none",
+                "plan_detail": bi.get("plan_detail"),
+                "R_bin_m": bi.get("R_bin_m"),
+                "j1_throw_deg": bi.get("j1_throw_deg"),
+                "g_xyz_m": bi.get("g_xyz_m"),
+                "marker_pos_base_m": bi.get("marker_pos_base_m"),
+                "marker_normal_base": bi.get("marker_normal_base"),
+                "T_base_mouth": bi.get("T_base_mouth"),
+            }
+
+        vs_ov = _opt_finite_float(payload.get("vel_scale_override"), "vel_scale_override", 0.22, 0.88)
+        tj_ov = _opt_finite_float(payload.get("trig_j5_override"), "trig_j5_override", -120.0, 10.0)
+        kd_ov = _opt_finite_float(payload.get("k_drag_override"), "k_drag_override", 0.0, 1.0)
+        ve_ov = _opt_finite_float(payload.get("v_eff_override"), "v_eff_override", 0.5, 1.5)
+        include_jitter = bool(payload.get("include_jitter", True))
+
+        defaults = _CLASS_DEFAULT_PRIOR[target_cls]
+        pp = (det_match or {}).get("physical_prior") if det_match else None
+        if isinstance(pp, dict) and pp.get("valid"):
+            k_lo = float(pp.get("k_drag_lo", defaults["k_drag_lo"]))
+            k_nom = float(pp.get("k_drag_est", defaults["k_drag_est"]))
+            k_hi = float(pp.get("k_drag_hi", defaults["k_drag_hi"]))
+            dp = pp.get("density_posterior") if isinstance(pp.get("density_posterior"), dict) else {}
+            k_samples = dp.get("k_quadrature_samples")
+            k_weights = dp.get("k_quadrature_weights")
+            dims = pp.get("dims_mm") if isinstance(pp.get("dims_mm"), dict) else {}
+            w_vis = det_match.get("mask_w_vis_mm") if det_match else None
+            obj_half_w = (
+                0.5 * float(w_vis)
+                if w_vis is not None and float(w_vis) > 0
+                else (0.5 * float(dims["D"]) if dims.get("D") else defaults["half_w_mm"])
+            )
+            prior_source = "physical_prior"
+            needs_palp_prior = bool(pp.get("needs_palpation_for_throw", False))
+            prior_info = {
+                "source": prior_source,
+                "material_profile": pp.get("material_profile"),
+                "mass_est_g": pp.get("mass_est_g"),
+                "k_drag_lo": round(k_lo, 4),
+                "k_drag_est": round(k_nom, 4),
+                "k_drag_hi": round(k_hi, 4),
+                "needs_palpation_for_throw": needs_palp_prior,
+            }
+        else:
+            k_lo = defaults["k_drag_lo"]
+            k_nom = defaults["k_drag_est"]
+            k_hi = defaults["k_drag_hi"]
+            k_samples = None
+            k_weights = None
+            obj_half_w = defaults["half_w_mm"]
+            prior_source = "class_default"
+            needs_palp_prior = target_cls == "pet"
+            prior_info = {
+                "source": prior_source,
+                "material_profile": f"{target_cls}_default",
+                "mass_est_g": None,
+                "k_drag_lo": k_lo,
+                "k_drag_est": k_nom,
+                "k_drag_hi": k_hi,
+                "needs_palpation_for_throw": needs_palp_prior,
+            }
+
+        g_xyz = bin_info.get("g_xyz_m")
+        plan = bin_info.get("active_plan")
+        if not bin_info.get("scan_ready") or not (isinstance(g_xyz, list) and len(g_xyz) == 3):
+            return {
+                "ok": True,
+                "dest_bin_cls": dest_bin_cls,
+                "target_cls": target_cls,
+                "track_id": det_match.get("track_id") if det_match else None,
+                "object_assumed": det_match is None,
+                "prior": prior_info,
+                "bin_status": bins_3d[dest_bin_cls],
+                "bins_3d": bins_3d,
+                "distribution": {
+                    "feasible": False,
+                    "reason": "BIN_NOT_SCANNED",
+                    "detail": f"{dest_bin_cls.upper()} 통 스캔 결과가 없습니다.",
+                    "in_bin_prob_drag": 0.0,
+                    "in_bin_prob_3d": None,
+                    "needs_palpation_narrowing": False,
+                },
+            }
+
+        cache_key = json.dumps(
+            {
+                "bin": dest_bin_cls,
+                "scan_ts": bin_info.get("scan_ts"),
+                "sa_ts": bin_info.get("stage_a_ts"),
+                "src": bin_info.get("plan_source"),
+                "tcls": target_cls,
+                "k": [round(k_lo, 4), round(k_nom, 4), round(k_hi, 4)],
+                "ks": len(k_samples) if k_samples else 0,
+                "hw": round(obj_half_w, 1),
+                "ov": [vs_ov, tj_ov, kd_ov, ve_ov, include_jitter],
+                "tid": det_match.get("track_id") if det_match else None,
+                "psrc": prior_source,
+            },
+            sort_keys=True,
+        )
+        with self._ballistics_cache_lock:
+            cached = self._ballistics_cache.get(cache_key)
+            if cached is not None:
+                self._ballistics_cache.move_to_end(cache_key)
+                return {**cached, "bins_3d": bins_3d}
+
+        dist = compute_ballistic_distribution(
+            g_xyz,
+            plan,
+            T_base_mouth=bin_info.get("T_base_mouth"),
+            k_drag_lo=k_lo,
+            k_drag_nom=k_nom,
+            k_drag_hi=k_hi,
+            k_samples=k_samples,
+            k_weights=k_weights,
+            obj_half_width_mm=obj_half_w,
+            include_jitter=include_jitter,
+            vel_scale_override=vs_ov,
+            trig_j5_override=tj_ov,
+            k_drag_override=kd_ov,
+            v_eff_override=ve_ov,
+        )
+        if needs_palp_prior and dist.get("feasible") and not dist.get("within_bin_envelope"):
+            dist["needs_palpation_narrowing"] = True
+
+        result = {
+            "ok": True,
+            "dest_bin_cls": dest_bin_cls,
+            "target_cls": target_cls,
+            "track_id": det_match.get("track_id") if det_match else None,
+            "object_assumed": det_match is None,
+            "prior": prior_info,
+            "bin_status": bins_3d[dest_bin_cls],
+            "bins_3d": bins_3d,
+            "distribution": dist,
+        }
+        with self._ballistics_cache_lock:
+            self._ballistics_cache[cache_key] = result
+            while len(self._ballistics_cache) > 32:
+                self._ballistics_cache.popitem(last=False)
+        return result
 
     def build_state(self, viewer_sid: str | None = None, viewer_nonce: str | None = None) -> dict[str, Any]:
         return {
@@ -303,7 +530,7 @@ def make_handler(app: DashboardApp):
                 return self._send_json(200, {"ok": True})
             if path in ("/", "/index.html"):
                 return self._serve_static("index.html")
-            if path in ("/style.css", "/app.js"):
+            if path in ("/style.css", "/app.js", "/viz3d.js"):
                 return self._serve_static(path.lstrip("/"))
             if path == "/api/auth/status":
                 sid = self._get_sid()
@@ -574,11 +801,17 @@ def make_handler(app: DashboardApp):
                             u=payload.get("u"),
                             v=payload.get("v"),
                             det_idx=payload.get("det_idx"),
+                            frame_id=payload.get("frame_id"),
+                            track_id=payload.get("track_id"),
+                            tol_px=float(payload.get("tol_px", 28.0)),
                             robot_snapshot=fresh_robot,
                         )
                     except ValueError as exc:
                         raise AuthError(400, "select_rejected", str(exc)) from exc
                     return self._send_json(200, {"ok": True, "selection": sel})
+                if path == "/api/sort/ballistics_3d":
+                    res = app.compute_ballistics_3d(payload)
+                    return self._send_json(200, res)
                 if path == "/api/sort/start":
                     meta = app.lock.validate_command(
                         sid,

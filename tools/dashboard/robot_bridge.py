@@ -30,11 +30,25 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
 
-# Allow importing pure helpers from tools/throw_bench/common.py
+# Allow importing pure helpers from tools/throw_bench/common.py and src/sort_*
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+for _p in (
+    _REPO_ROOT,
+    _REPO_ROOT / "src" / "sort_motion",
+    _REPO_ROOT / "src" / "sort_perception",
+    _REPO_ROOT / "src" / "sort_task",
+):
+    _ps = str(_p)
+    if _ps not in sys.path:
+        sys.path.insert(0, _ps)
 
+from sort_motion.core.kinematics import fk_e0509_joint_points_mm  # noqa: E402
+from sort_motion.core.planner import plan_whip_throw  # noqa: E402
+from sort_task.bench.poses import (  # noqa: E402
+    build_360_scan_poses,
+    build_directional_scan_poses,
+    validate_scan_bins_spec,
+)
 from tools.throw_bench.common import (  # noqa: E402
     DEFAULT_TCP_Z_OFFSET_M,
     DRL_IDLE_STATES,
@@ -69,10 +83,65 @@ STOP_TIMEOUT_S = 6.0
 
 CLASS_TAG_IDS: dict[str, int] = {"pet": 0, "can": 1, "other": 2}
 CLASS_NOMINAL_HEIGHT_MM: dict[str, float] = {"can": 105.0, "pet": 68.0, "other": 70.0}
+BIN_DEFAULT_PHYSICS: dict[str, dict[str, Any]] = {
+    "pet": {"profile": "long", "k_drag": 0.25, "v_eff": 0.96, "tau_lead_s": 0.305},
+    "can": {"profile": "long", "k_drag": 0.32, "v_eff": 0.93, "tau_lead_s": 0.310},
+    "other": {"profile": "auto", "k_drag": 0.25, "v_eff": 0.96, "tau_lead_s": 0.305},
+}
+_MOCK_WORLD_BINS: dict[str, dict[str, Any]] = {
+    "pet": {"g_xyz_m": [-0.408, 1.255, -0.365], "yaw_deg": 108.0},
+    "can": {"g_xyz_m": [0.101, 1.446, -0.375], "yaw_deg": 86.0},
+    "other": {"g_xyz_m": [0.554, 1.042, -0.360], "yaw_deg": 62.0},
+}
 SORT_MIN_VEL_SCALE = 0.22
 SORT_MAX_VEL_SCALE = 0.76
 SORT_LONG_MIN_VEL_SCALE = 0.45
 SORT_LONG_MAX_VEL_SCALE = 0.88
+
+
+def _make_mock_mouth_transform(g_xyz_m: list[float], j1_deg: float) -> tuple[list[list[float]], list[float], list[float]]:
+    az = math.radians(float(j1_deg))
+    rx, ry = -math.sin(az), math.cos(az)
+    yx, yy = math.cos(az), math.sin(az)
+    gx, gy, gz = [float(v) for v in g_xyz_m]
+    T = [
+        [round(rx, 5), round(yx, 5), 0.0, round(gx, 4)],
+        [round(ry, 5), round(yy, 5), 0.0, round(gy, 4)],
+        [0.0, 0.0, 1.0, round(gz, 4)],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    marker_pos = [round(gx - 0.12 * yx, 4), round(gy - 0.12 * yy, 4), round(gz + 0.125, 4)]
+    marker_normal = [round(-yx, 4), round(-yy, 4), 0.0]
+    return T, marker_pos, marker_normal
+
+
+def _trim_plan_for_status(plan: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(plan, dict):
+        return None
+    keys = (
+        "feasible", "reason", "detail", "mode", "profile",
+        "vel_scale", "trig_j5_deg", "u_rel", "u_fire",
+        "rel_r_m", "rel_z_m", "rel_v_mps", "rel_elev_deg",
+        "k_drag", "v_eff", "tau_lead_s", "R_bin_m", "j1_throw_deg",
+        "T_ref_76_s", "T_ref_88_s", "v_gain", "com_z_offset_m",
+        "pred_R_land_m", "pred_err_mm", "flight_time_s",
+        "v_flange_est_mps", "stage_a_measured",
+    )
+    return {k: plan[k] for k in keys if k in plan}
+
+
+def _safe_fk_joint_points_mm(posj_deg: list[float] | None) -> list[list[float]] | None:
+    if not posj_deg or len(posj_deg) != 6:
+        return None
+    try:
+        return fk_e0509_joint_points_mm(posj_deg, tcp_z_offset_m=DEFAULT_TCP_Z_OFFSET_M)
+    except Exception:
+        return None
+
+
+def _angle_diff_180(a: float, b: float) -> float:
+    d = ((float(a) - float(b) + 180.0) % 360.0) - 180.0
+    return abs(d)
 
 
 def _read_safe_json(path: Path) -> dict[str, Any] | None:
@@ -317,6 +386,7 @@ class BaseRobotBackend:
             "ok": None,
             "error": None,
             "result": None,
+            "scan_progress": None,
             "log_tail": [],
             "params": {},
         }
@@ -399,6 +469,13 @@ class BaseRobotBackend:
             j1_deg = None
             scan_overlay = None
             scan_sha = None
+            g_xyz_m = None
+            marker_pos_base_m = None
+            marker_normal_base = None
+            t_base_mouth = None
+            scan_pose_name = None
+            reproj_px_mean = None
+            scan_plan_prev = None
             err = None
             if scan_doc is not None and scan_doc.get("found"):
                 scan_obj = scan_doc.get("scan") or {}
@@ -409,6 +486,19 @@ class BaseRobotBackend:
                         scan_ts = scan_doc.get("ts")
                         r_bin_m = plan_prev.get("R_bin_m")
                         j1_deg = plan_prev.get("j1_throw_deg")
+                        g_xyz_m = scan_obj.get("g_xyz_m") or plan_prev.get("g_xyz_m")
+                        marker_pos_base_m = scan_obj.get("marker_pos_base_m")
+                        marker_normal_base = scan_obj.get("marker_normal_base")
+                        t_base_mouth = scan_obj.get("T_base_mouth")
+                        scan_pose_name = scan_obj.get("pose_name")
+                        reproj_px_mean = scan_obj.get("reproj_px_mean")
+                        if isinstance(g_xyz_m, list) and len(g_xyz_m) == 3:
+                            gx_v, gy_v = float(g_xyz_m[0]), float(g_xyz_m[1])
+                            if r_bin_m is None:
+                                r_bin_m = round(math.hypot(gx_v, gy_v), 4)
+                            if j1_deg is None:
+                                j1_deg = round(math.degrees(math.atan2(gy_v, gx_v)), 3)
+                        scan_plan_prev = _trim_plan_for_status(plan_prev)
                         ov_raw = scan_doc.get("overlay_path")
                         if ov_raw and Path(str(ov_raw)).is_file():
                             scan_overlay = str(ov_raw)
@@ -425,6 +515,7 @@ class BaseRobotBackend:
             profile = None
             vel_scale = None
             trig_j5 = None
+            sa_refined_plan = None
             if sa_doc is not None:
                 try:
                     doc_tid = int(sa_doc.get("tag_id"))
@@ -432,16 +523,29 @@ class BaseRobotBackend:
                     vs = float(plan.get("vel_scale"))
                     prof = str(plan.get("profile") or "c45")
                     lo, hi = (SORT_LONG_MIN_VEL_SCALE, SORT_LONG_MAX_VEL_SCALE) if prof == "long" else (SORT_MIN_VEL_SCALE, SORT_MAX_VEL_SCALE)
-                    if sa_doc.get("ok") and doc_tid == tag_id and plan.get("feasible") and math.isfinite(vs) and lo <= vs <= hi:
+                    if not scan_ready:
+                        stale_sa = True
+                        sa_ready = False
+                        err = "스캔 캐시 없음(stage-a 단독 불가)"
+                    elif sa_doc.get("ok") and doc_tid == tag_id and plan.get("feasible") and math.isfinite(vs) and lo <= vs <= hi:
                         sa_ready = True
                         sa_ts = sa_doc.get("ts")
                         profile = prof
                         vel_scale = round(vs, 4)
                         trig_j5 = plan.get("trig_j5_deg")
+                        sa_refined_plan = _trim_plan_for_status(plan)
                         if r_bin_m is None:
                             r_bin_m = plan.get("R_bin_m")
                         if j1_deg is None:
                             j1_deg = plan.get("j1_throw_deg")
+                        if sa_doc.get("g_xyz_m") is not None:
+                            g_xyz_m = sa_doc.get("g_xyz_m")
+                        if sa_doc.get("T_base_mouth") is not None:
+                            t_base_mouth = sa_doc.get("T_base_mouth")
+                        if sa_doc.get("marker_pos_base_m") is not None:
+                            marker_pos_base_m = sa_doc.get("marker_pos_base_m")
+                        if sa_doc.get("marker_normal_base") is not None:
+                            marker_normal_base = sa_doc.get("marker_normal_base")
                         t_sa = _parse_iso_ts(sa_ts)
                         t_sc = _parse_iso_ts(scan_ts)
                         if t_sa is not None and t_sc is not None and t_sa < t_sc:
@@ -462,21 +566,48 @@ class BaseRobotBackend:
                 elif self.allow_tmp_fallback and Path(f"/tmp/scan_{bin_cls}_overlay.png").is_file():
                     scan_overlay = f"/tmp/scan_{bin_cls}_overlay.png"
 
+            active_plan = sa_refined_plan if sa_ready else (scan_plan_prev if scan_ready else None)
+            plan_source = "stage_a" if sa_ready else ("scan_preview" if scan_ready else "none")
+            in_throw_sector = False
+            if j1_deg is not None:
+                try:
+                    j1_f = float(j1_deg)
+                    in_throw_sector = math.isfinite(j1_f) and (40.0 <= j1_f <= 140.0)
+                except (TypeError, ValueError):
+                    in_throw_sector = False
+            throw_feasible = bool(active_plan.get("feasible")) if isinstance(active_plan, dict) else False
+            plan_detail = (
+                (active_plan.get("detail") or active_plan.get("reason"))
+                if isinstance(active_plan, dict)
+                else None
+            )
+
             out[bin_cls] = {
                 "tag_id": tag_id,
                 "scan_ready": scan_ready,
                 "scan_path": str(scan_path) if scan_ready and scan_path else None,
                 "scan_ts": scan_ts,
+                "scan_pose_name": scan_pose_name,
+                "reproj_px_mean": reproj_px_mean,
                 "R_bin_m": r_bin_m,
                 "j1_throw_deg": j1_deg,
+                "g_xyz_m": g_xyz_m,
+                "marker_pos_base_m": marker_pos_base_m,
+                "marker_normal_base": marker_normal_base,
+                "T_base_mouth": t_base_mouth,
+                "in_throw_sector": in_throw_sector,
+                "throw_feasible": throw_feasible,
+                "plan_detail": plan_detail,
+                "plan_source": plan_source,
+                "active_plan": active_plan,
                 "scan_overlay_path": scan_overlay,
                 "stage_a_ready": sa_ready,
                 "stage_a_path": str(sa_path) if sa_ready and sa_path else None,
                 "stage_a_ts": sa_ts,
                 "stale_stage_a": stale_sa,
-                "profile": profile,
-                "vel_scale": vel_scale,
-                "trig_j5_deg": trig_j5,
+                "profile": profile or (active_plan.get("profile") if isinstance(active_plan, dict) else None),
+                "vel_scale": vel_scale if vel_scale is not None else (active_plan.get("vel_scale") if isinstance(active_plan, dict) else None),
+                "trig_j5_deg": trig_j5 if trig_j5 is not None else (active_plan.get("trig_j5_deg") if isinstance(active_plan, dict) else None),
                 "error": err,
             }
         return out
@@ -532,6 +663,14 @@ class BaseRobotBackend:
             ):
                 if lc.get(src_k):
                     self._sort_artifacts[dst_k] = str(lc[src_k])
+        if ev.get("pose_idx") is not None or ev.get("pose_total") is not None or ev.get("found_bins") is not None:
+            self._sort_job["scan_progress"] = {
+                "pose_idx": ev.get("pose_idx"),
+                "pose_total": ev.get("pose_total"),
+                "yaw_deg": ev.get("yaw_deg"),
+                "pitch": ev.get("pitch"),
+                "found_bins": list(ev.get("found_bins") or []),
+            }
         if ev.get("overlay_path"):
             bcls = self._sort_job.get("bin_cls")
             if bcls in CLASS_TAG_IDS:
@@ -541,25 +680,30 @@ class BaseRobotBackend:
                 k: v for k, v in ev.items() if k not in ("ts", "phase", "message")
             }
 
-    def _kill_job_proc_group(self) -> None:
+    def _reap_job_proc(self, timeout_s: float = 1.5) -> None:
         with self._lock:
-            pgid = self._job_pgid
             proc = self._job_proc
-            self._job_cancel_event.set()
-        if pgid is not None:
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
         if proc is not None:
             try:
-                proc.wait(timeout=1.5)
+                proc.wait(timeout=timeout_s)
             except Exception:
                 pass
             if proc.poll() is not None:
                 with self._lock:
                     self._job_reaped = True
                     self._stop_state["child_reaped"] = True
+
+    def _kill_job_proc_group(self, wait_reap: bool = True) -> None:
+        with self._lock:
+            pgid = self._job_pgid
+            self._job_cancel_event.set()
+        if pgid is not None:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+        if wait_reap:
+            self._reap_job_proc(timeout_s=1.5)
 
     def verify_sort_job(self, job_id: str, job_token: str) -> dict[str, Any]:
         with self._lock:
@@ -575,11 +719,26 @@ class BaseRobotBackend:
 
     def _validate_sort_request(self, payload: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]]:
         kind = str(payload.get("kind") or "").strip().lower()
-        if kind not in ("scan_bin", "stage_a", "calibrate_bin", "pick_and_throw"):
+        if kind not in ("scan_bin", "scan_bins", "stage_a", "calibrate_bin", "pick_and_throw"):
             raise BridgeError(400, "invalid_sort_kind", f"지원하지 않는 작업 종류입니다: {kind}")
 
         bins = self.get_sort_bins_status()
         spec: dict[str, Any] = {"kind": kind}
+
+        if kind == "scan_bins":
+            try:
+                parsed = validate_scan_bins_spec(
+                    mode=payload.get("mode", "directional"),
+                    yaw_deg=payload.get("yaw_deg", 90.0),
+                    span_deg=payload.get("span_deg", 44.0),
+                    step_deg=payload.get("step_deg", 30.0),
+                    pitches=payload.get("pitches", ("mid", "down")),
+                    target_cls=payload.get("target_cls", "all"),
+                )
+            except ValueError as exc:
+                raise BridgeError(400, "invalid_scan_spec", str(exc)) from exc
+            spec.update(parsed)
+            return kind, spec, bins
 
         if kind in ("scan_bin", "stage_a", "calibrate_bin"):
             bin_cls = str(payload.get("bin_cls") or "").strip().lower()
@@ -721,6 +880,7 @@ class BaseRobotBackend:
             "ok": None,
             "error": None,
             "result": None,
+            "scan_progress": None,
             "log_tail": [],
             "params": dict(spec),
         }
@@ -1020,6 +1180,7 @@ class MockRobotBackend(BaseRobotBackend):
                 "posx_mm_deg": [round(v, 2) for v in self._posx],
                 "fk_flange_mm": fk_vals[:3],
                 "fk_tcp_mm": fk_vals[3:],
+                "fk_joint_points_mm": _safe_fk_joint_points_mm(self._posj),
                 "tcp_offset_mm": round(DEFAULT_TCP_Z_OFFSET_M * 1000.0, 1),
                 "alarm": self._alarms[-1] if self._alarms else {"level": 0, "group": 0, "index": 0, "msg": ""},
                 "recent_alarms": list(self._alarms)[-10:],
@@ -1113,7 +1274,124 @@ class MockRobotBackend(BaseRobotBackend):
             self._drl_state = 0
 
         def _sim() -> None:
+            orig_posj = list(self._posj)
             try:
+                if kind == "scan_bins":
+                    seq = (
+                        build_360_scan_poses(step_deg=spec["step_deg"], pitches=spec["pitches"])
+                        if spec["mode"] == "full360"
+                        else build_directional_scan_poses(
+                            yaw_deg=spec["yaw_deg"],
+                            span_deg=spec["span_deg"],
+                            pitches=spec["pitches"],
+                            step_deg=spec["step_deg"],
+                        )
+                    )
+                    scan_items = [it for it in seq if not it["transit"]]
+                    target_filter = (
+                        [spec["target_cls"]] if spec["target_cls"] != "all" else ["pet", "can", "other"]
+                    )
+                    found_set: set[str] = set()
+                    total_p = len(scan_items)
+                    with self._lock:
+                        self._sort_job["phase"] = "PREFLIGHT"
+                        self._sort_job["message"] = f"통 탐색 사전 점검 ({spec['mode']}, Mock)"
+                    for idx_p, item in enumerate(scan_items, start=1):
+                        if self._job_cancel_event.wait(timeout=0.04):
+                            with self._lock:
+                                self._posj = list(orig_posj)
+                                self._finish_sort_job_locked(job_id, -9, False, error="STOP requested", msg="정지 요청으로 중단됨")
+                            return
+                        yaw_now = float(item["yaw_deg"])
+                        for bcls in target_filter:
+                            if bcls in found_set:
+                                continue
+                            if _angle_diff_180(yaw_now, _MOCK_WORLD_BINS[bcls]["yaw_deg"]) <= 28.0:
+                                found_set.add(bcls)
+                        with self._lock:
+                            if self._active_job_id != job_id:
+                                return
+                            self._posj = list(item["posj"])
+                            self._handle_sort_event_locked({
+                                "phase": "SCAN",
+                                "message": f"통 탐색 {idx_p}/{total_p}: J1={yaw_now:.0f}° ({item['pitch']})",
+                                "pose_idx": idx_p,
+                                "pose_total": total_p,
+                                "yaw_deg": yaw_now,
+                                "pitch": item["pitch"],
+                                "found_bins": sorted(found_set),
+                            })
+                            self._append_job_log_locked(
+                                f"SORT_EVENT SCAN: {idx_p}/{total_p} yaw={yaw_now:.0f} found={sorted(found_set)}"
+                            )
+                        if spec["target_cls"] != "all" and spec["target_cls"] in found_set:
+                            break
+                        if len(found_set) == len(target_filter) and spec["mode"] != "full360":
+                            break
+
+                    now_ts = utc_iso()
+                    per_bin: dict[str, Any] = {}
+                    for bcls in target_filter:
+                        if bcls not in found_set:
+                            per_bin[bcls] = {"found": False, "tag_id": CLASS_TAG_IDS[bcls]}
+                            continue
+                        sc_path, _, _ = self._sort_cache_paths(bcls)
+                        self._invalidate_stage_a_cache(bcls)
+                        bw = _MOCK_WORLD_BINS[bcls]
+                        g_xyz = list(bw["g_xyz_m"])
+                        T_mouth, m_pos, m_norm = _make_mock_mouth_transform(g_xyz, bw["yaw_deg"])
+                        phys = BIN_DEFAULT_PHYSICS[bcls]
+                        plan_prev = plan_whip_throw(
+                            g_xyz,
+                            k_drag=phys["k_drag"],
+                            tau_lead_s=phys["tau_lead_s"],
+                            profile=phys["profile"],
+                            v_eff=phys["v_eff"],
+                        )
+                        _atomic_write_json(sc_path, {
+                            "ts": now_ts,
+                            "found": True,
+                            "scan": {
+                                "tag_id": CLASS_TAG_IDS[bcls],
+                                "pose_name": f"MOCK_SCAN_{bcls.upper()}",
+                                "pose_posj_deg": [bw["yaw_deg"], -15.0, 80.0, 0.0, 45.0, 90.0],
+                                "reproj_px_mean": 0.85,
+                                "g_xyz_m": g_xyz,
+                                "marker_pos_base_m": m_pos,
+                                "marker_normal_base": m_norm,
+                                "T_base_mouth": T_mouth,
+                            },
+                            "plan_preview": plan_prev,
+                        })
+                        per_bin[bcls] = {
+                            "found": True,
+                            "tag_id": CLASS_TAG_IDS[bcls],
+                            "g_xyz_m": g_xyz,
+                            "j1_throw_deg": plan_prev.get("j1_throw_deg"),
+                            "throw_feasible": bool(plan_prev.get("feasible")),
+                        }
+                    found_list = sorted(found_set)
+                    missing_list = [b for b in target_filter if b not in found_set]
+                    status = "no_detection" if not found_list else ("completed" if not missing_list else "partial")
+                    with self._lock:
+                        self._posj = list(HOME_POSJ)
+                        if self._active_job_id == job_id:
+                            self._robot_state = ROBOT_STATE_STANDBY
+                            self._drl_state = 1
+                            self._handle_sort_event_locked({
+                                "phase": "DONE",
+                                "message": f"통 탐색 완료 ({len(found_list)}/{len(target_filter)} 발견, Mock)",
+                                "ok": True,
+                                "status": status,
+                                "found_bins": found_list,
+                                "missing_bins": missing_list,
+                                "per_bin": per_bin,
+                                "pose_idx": total_p,
+                                "pose_total": total_p,
+                            })
+                            self._finish_sort_job_locked(job_id, 0, True, msg=f"Mock scan_bins 완료 ({len(found_list)}/{len(target_filter)})")
+                    return
+
                 if kind == "pick_and_throw":
                     phases = [
                         ("PREFLIGHT", "사전 점검 완료 (Mock)"),
@@ -1148,29 +1426,55 @@ class MockRobotBackend(BaseRobotBackend):
                 if kind in ("scan_bin", "calibrate_bin"):
                     bcls = spec["bin_cls"]
                     sc_path, _, _ = self._sort_cache_paths(bcls)
+                    bw = _MOCK_WORLD_BINS.get(bcls, {"g_xyz_m": [0.101, 1.446, -0.375], "yaw_deg": 86.0})
+                    g_xyz = list(bw["g_xyz_m"])
+                    T_mouth, m_pos, m_norm = _make_mock_mouth_transform(g_xyz, bw["yaw_deg"])
+                    plan_prev = plan_whip_throw(
+                        g_xyz,
+                        k_drag=spec["k_drag"],
+                        tau_lead_s=spec["tau_lead_s"],
+                        profile=spec["profile"],
+                        v_eff=spec["v_eff"],
+                    )
                     _atomic_write_json(sc_path, {
                         "ts": utc_iso(),
                         "found": True,
-                        "scan": {"tag_id": CLASS_TAG_IDS[bcls], "pose_name": "MOCK_SCAN"},
-                        "plan_preview": {"R_bin_m": 1.45, "j1_throw_deg": 86.0, "feasible": True},
+                        "scan": {
+                            "tag_id": CLASS_TAG_IDS[bcls],
+                            "pose_name": "MOCK_SCAN",
+                            "pose_posj_deg": [bw["yaw_deg"], -15.0, 80.0, 0.0, 45.0, 90.0],
+                            "reproj_px_mean": 0.8,
+                            "g_xyz_m": g_xyz,
+                            "marker_pos_base_m": m_pos,
+                            "marker_normal_base": m_norm,
+                            "T_base_mouth": T_mouth,
+                        },
+                        "plan_preview": plan_prev,
                     })
                 if kind in ("stage_a", "calibrate_bin"):
                     bcls = spec["bin_cls"]
                     sc_path, sa_path, _ = self._sort_cache_paths(bcls)
                     scan_sha = hashlib.sha256(sc_path.read_bytes()).hexdigest() if sc_path.is_file() else None
+                    bw = _MOCK_WORLD_BINS.get(bcls, {"g_xyz_m": [0.101, 1.446, -0.375], "yaw_deg": 86.0})
+                    g_xyz = list(bw["g_xyz_m"])
+                    T_mouth, m_pos, m_norm = _make_mock_mouth_transform(g_xyz, bw["yaw_deg"])
+                    refined = plan_whip_throw(
+                        g_xyz,
+                        k_drag=spec["k_drag"],
+                        tau_lead_s=spec["tau_lead_s"],
+                        profile=spec["profile"],
+                        v_eff=spec["v_eff"],
+                    )
                     _atomic_write_json(sa_path, {
                         "ts": utc_iso(),
                         "scan_sha256": scan_sha,
-                        "ok": True,
+                        "ok": bool(refined.get("feasible")),
                         "tag_id": CLASS_TAG_IDS[bcls],
-                        "refined_plan": {
-                            "feasible": True,
-                            "profile": "long" if spec["profile"] == "auto" else spec["profile"],
-                            "vel_scale": 0.65,
-                            "trig_j5_deg": -90.0,
-                            "R_bin_m": 1.45,
-                            "j1_throw_deg": 86.0,
-                        },
+                        "g_xyz_m": g_xyz,
+                        "marker_pos_base_m": m_pos,
+                        "marker_normal_base": m_norm,
+                        "T_base_mouth": T_mouth,
+                        "refined_plan": refined,
                     })
                 with self._lock:
                     if self._active_job_id == job_id:
@@ -1187,6 +1491,7 @@ class MockRobotBackend(BaseRobotBackend):
                         self._finish_sort_job_locked(job_id, 0, True, msg=f"Mock {kind} 완료")
             except Exception as exc:
                 with self._lock:
+                    self._posj = list(HOME_POSJ)
                     self._robot_state = ROBOT_STATE_STANDBY
                     self._drl_state = 1
                     self._finish_sort_job_locked(job_id, 1, False, error=str(exc), msg=f"Mock 오류: {exc}")
@@ -1863,6 +2168,7 @@ class RosRobotBackend(BaseRobotBackend):
                 "posx_mm_deg": [round(v, 2) for v in self._posx] if self._posx is not None else None,
                 "fk_flange_mm": fk_vals[:3] if fk_vals else None,
                 "fk_tcp_mm": fk_vals[3:] if fk_vals else None,
+                "fk_joint_points_mm": _safe_fk_joint_points_mm(self._posj),
                 "tcp_offset_mm": round(DEFAULT_TCP_Z_OFFSET_M * 1000.0, 1),
                 "alarm": self._alarms[-1] if self._alarms else {"level": 0, "group": 0, "index": 0, "msg": ""},
                 "recent_alarms": list(self._alarms)[-10:],
@@ -1893,13 +2199,15 @@ class RosRobotBackend(BaseRobotBackend):
                 "requested_at": utc_iso(),
                 "error": None,
             }
-        self._kill_job_proc_group()
+        # Fire non-blocking process-group kill first, dispatch MoveStop+DrlStop immediately, then reap child.
+        self._kill_job_proc_group(wait_reap=False)
         event = threading.Event()
         with self._cmd_slot_lock:
             self._pending_cmd = None
             self._pending_stop = {"event": event}
         self._wake()
         event.wait(timeout=1.5)
+        self._reap_job_proc(timeout_s=1.5)
         with self._lock:
             self._stop_state["child_reaped"] = self._job_reaped
             return {"ok": True, "generation": self._generation, "stop_state": dict(self._stop_state)}
@@ -2017,6 +2325,19 @@ class RosRobotBackend(BaseRobotBackend):
             "--pin-file", str(self.pin_file),
             "--dashboard-job-id", job_id,
         ]
+        if kind == "scan_bins":
+            summary_path = self.sort_cache_dir / "scan_bins_summary.json"
+            return [("scan-bins", [
+                *base, "scan-bins",
+                "--mode", str(spec["mode"]),
+                "--yaw-deg", str(spec["yaw_deg"]),
+                "--span-deg", str(spec["span_deg"]),
+                "--step-deg", str(spec["step_deg"]),
+                "--pitches", ",".join(spec["pitches"]),
+                "--target-cls", str(spec["target_cls"]),
+                "--cache-dir", str(self.sort_cache_dir),
+                "--out-json", str(summary_path),
+            ])]
         if kind in ("scan_bin", "stage_a", "calibrate_bin"):
             bcls = spec["bin_cls"]
             sc_path, sa_path, ov_path = self._sort_cache_paths(bcls)

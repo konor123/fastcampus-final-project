@@ -733,6 +733,163 @@ class TestBridgeAndServerIntegration(unittest.TestCase):
         st, _, _ = self._req("GET", "/api/sort/artifact/landing_post", headers=auth)
         self.assertEqual(st, 404)
 
+    def test_scan_bins_ballistics_3d_tracker_and_stop_ordering(self) -> None:
+        # Static asset & HTML marker checks for new 3D viz and compass UI
+        st, _, html = self._req("GET", "/")
+        self.assertEqual(st, 200)
+        html_text = html.decode("utf-8")
+        for marker in ("viz3dCard", "viz3dCanvas", "binSearchBox", "scanCompassSvg", "scanBinsRunBtn", "tableViewBadge"):
+            self.assertIn(marker, html_text)
+        st, hdrs, js = self._req("GET", "/viz3d.js")
+        self.assertEqual(st, 200)
+        self.assertIn("javascript", hdrs.get("Content-Type", ""))
+        self.assertIn(b"Workspace3DView", js)
+
+        # Authenticate & acquire/ARM
+        nonce = "viz-nonce-1111"
+        st, hdrs, _ = self._req("POST", "/api/auth/login", body={"pin": "654321", "name": "Ops", "tab_nonce": nonce})
+        self.assertEqual(st, 200)
+        auth = {"Cookie": hdrs["Set-Cookie"].split(";", 1)[0], "X-Tab-Nonce": nonce}
+        self._req("POST", "/api/lock/acquire", body={"name": "Ops", "tab_nonce": nonce}, headers=auth)
+        st, _, raw = self._req("POST", "/api/robot/arm", body={"armed": True, "tab_nonce": nonce}, headers=auth)
+        gen = json.loads(raw)["lock"]["generation"]
+
+        # Reject invalid scan_bins payload (bool / NaN / bad mode)
+        st, _, _ = self._req(
+            "POST", "/api/sort/start",
+            body={"kind": "scan_bins", "mode": "directional", "yaw_deg": True, "generation": gen, "tab_nonce": nonce},
+            headers=auth,
+        )
+        self.assertEqual(st, 400)
+
+        # Run directional scan around +Y (90 deg, span 44 deg) -> finds CAN (86 deg) and PET (108 deg), not OTHER (62 deg)
+        st, _, raw = self._req(
+            "POST", "/api/sort/start",
+            body={
+                "kind": "scan_bins", "mode": "directional", "yaw_deg": 90.0,
+                "span_deg": 44.0, "step_deg": 22.0, "pitches": ["mid"], "target_cls": "all",
+                "generation": gen, "tab_nonce": nonce,
+            },
+            headers=auth,
+        )
+        self.assertEqual(st, 202)
+        deadline = time.monotonic() + 5.0
+        while self.backend.get_status()["sort_job"]["running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        st_dir = self.backend.get_status()
+        self.assertTrue(st_dir["sort_job"]["ok"])
+        self.assertTrue(st_dir["sort_bins"]["can"]["scan_ready"])
+        self.assertTrue(st_dir["sort_bins"]["pet"]["scan_ready"])
+        self.assertIsInstance(st_dir["sort_bins"]["can"]["T_base_mouth"], list)
+        self.assertIsInstance(st_dir["fk_joint_points_mm"], list)
+        self.assertEqual(len(st_dir["fk_joint_points_mm"]), 7)
+
+        # Run full360 scan -> discovers all 3 bins (including OTHER at 62 deg)
+        st, _, _ = self._req(
+            "POST", "/api/sort/start",
+            body={
+                "kind": "scan_bins", "mode": "full360", "step_deg": 30.0,
+                "pitches": ["mid"], "target_cls": "all",
+                "generation": gen, "tab_nonce": nonce,
+            },
+            headers=auth,
+        )
+        self.assertEqual(st, 202)
+        deadline = time.monotonic() + 6.0
+        while self.backend.get_status()["sort_job"]["running"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        st_360 = self.backend.get_status()
+        self.assertTrue(st_360["sort_job"]["ok"])
+        for bcls in ("pet", "can", "other"):
+            self.assertTrue(st_360["sort_bins"][bcls]["scan_ready"], bcls)
+            self.assertTrue(st_360["sort_bins"][bcls]["in_throw_sector"], bcls)
+
+        # Orphaned stage_a without scan file must NOT report stage_a_ready
+        orphan_sa = self.backend.sort_cache_dir / "stage_a_pet_result.json"
+        orphan_sc = self.backend.sort_cache_dir / "scan_pet_result.json"
+        orphan_sc.unlink()
+        orphan_sa.write_text(json.dumps({
+            "ts": "2027-01-02T00:00:00Z", "ok": True, "tag_id": 0,
+            "refined_plan": {"feasible": True, "profile": "long", "vel_scale": 0.62, "trig_j5_deg": -85.0},
+        }), encoding="utf-8")
+        bins_chk = self.backend.get_sort_bins_status()
+        self.assertFalse(bins_chk["pet"]["stage_a_ready"])
+        self.assertTrue(bins_chk["pet"]["stale_stage_a"])
+
+        # Wait for vision worker to project mock detections with track_id
+        self.bridge_client.poll_status()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            sv = self.vision.get_status()
+            if sv.get("detections") and sv["detections"][0].get("track_id") is not None:
+                break
+            time.sleep(0.05)
+        sv = self.vision.get_status()
+        pet_det = sv["detections"][0]
+        tid = pet_det["track_id"]
+        fid = sv["frame_id"]
+        self.assertIsNotNone(tid)
+
+        # Select by frame_id + track_id
+        st, _, raw = self._req("POST", "/api/sort/select", body={"frame_id": fid, "track_id": tid}, headers=auth)
+        self.assertEqual(st, 200)
+        sel = json.loads(raw)["selection"]
+        self.assertEqual(sel["track_id"], tid)
+        self.assertEqual(sel["cls_name"], "pet")
+
+        # 3D ballistics endpoint (works for viewers without ARM, uses destination override)
+        st, _, raw = self._req(
+            "POST", "/api/sort/ballistics_3d",
+            body={"track_id": tid, "dest_bin_cls": "can", "include_jitter": True},
+            headers=auth,
+        )
+        self.assertEqual(st, 200)
+        b3 = json.loads(raw)
+        self.assertEqual(b3["dest_bin_cls"], "can")
+        self.assertTrue(b3["distribution"]["feasible"])
+        self.assertGreater(len(b3["distribution"]["nominal_trajectory"]), 5)
+        self.assertGreater(len(b3["distribution"]["landing_points_3d"]), 10)
+        self.assertIn("ellipse_1sigma_3d", b3["distribution"])
+        self.assertIn("radial_density", b3["distribution"])
+
+        # Unscanned bin returns HTTP 200 with feasible=False
+        st, _, raw = self._req(
+            "POST", "/api/sort/ballistics_3d",
+            body={"dest_bin_cls": "pet"},
+            headers=auth,
+        )
+        self.assertEqual(st, 200)
+        self.assertFalse(json.loads(raw)["distribution"]["feasible"])
+
+        # Verify RosRobotBackend.estop queues MoveStop+DrlStop BEFORE waiting on child proc reap
+        from tools.dashboard.robot_bridge import RosRobotBackend
+
+        rb = RosRobotBackend("/dsr01", "live", self.tmp / "ros_alm.jsonl", runtime_dir=self.tmp / "rb", allow_tmp_fallback=False)
+        events: list[str] = []
+
+        class _FakeProc:
+            def wait(self, timeout=None):
+                events.append("reap_wait")
+                return 0
+            def poll(self):
+                return 0
+
+        rb._job_proc = _FakeProc()  # type: ignore[assignment]
+        rb._job_reaped = False
+
+        def _fake_wake():
+            events.append("wake_ros_stop")
+            with rb._cmd_slot_lock:
+                ps = rb._pending_stop
+                rb._pending_stop = None
+            if ps is not None:
+                ps["event"].set()
+
+        rb._wake = _fake_wake  # type: ignore[method-assign]
+        rb.estop("tester", "order_check")
+        self.assertEqual(events[:2], ["wake_ros_stop", "reap_wait"])
+        self.assertTrue(rb._stop_state["child_reaped"])
+
 
 if __name__ == "__main__":
     unittest.main()

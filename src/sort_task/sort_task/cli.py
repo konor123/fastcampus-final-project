@@ -8,7 +8,7 @@ from sort_motion.core.limits import DEFAULT_NS, GRASP_CURRENT_MA, OPEN_BOOST_MA
 from sort_perception.adapters.dashboard_source import DEFAULT_PIN_FILE
 from sort_perception.core.calibration import find_default_cal_dir
 from sort_perception.core.can_locator import NOMINAL_CAN_HEIGHT_MM
-from sort_task.bench.workflows import run_pick_and_throw, run_scan_bin, run_stage_a
+from sort_task.bench.workflows import run_pick_and_throw, run_scan_bin, run_scan_bins, run_stage_a
 from sort_task.core.records import (
     DEFAULT_LANDING_CAM,
     DEFAULT_SCAN_JSON,
@@ -39,6 +39,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--target-tag-id", type=int, default=None)
     p_scan.add_argument("--out-json", type=Path, default=DEFAULT_SCAN_JSON)
     p_scan.add_argument("--overlay-out", type=Path, default=DEFAULT_SCAN_OVERLAY)
+
+    p_sbins = sub.add_parser("scan-bins")
+    p_sbins.add_argument("--mode", choices=("directional", "full360"), default="directional")
+    p_sbins.add_argument("--yaw-deg", type=float, default=90.0)
+    p_sbins.add_argument("--span-deg", type=float, default=44.0)
+    p_sbins.add_argument("--step-deg", type=float, default=30.0)
+    p_sbins.add_argument("--pitches", type=str, default="mid,down")
+    p_sbins.add_argument("--target-cls", choices=("all", "pet", "can", "other"), default="all")
+    p_sbins.add_argument("--cache-dir", type=Path, default=Path("/tmp/final-project-dashboard/sort_cache"))
+    p_sbins.add_argument("--tag-size-m", type=float, default=0.160)
+    p_sbins.add_argument("--mouth-dy-m", type=float, default=0.120)
+    p_sbins.add_argument("--mouth-dz-m", type=float, default=-0.125)
+    p_sbins.add_argument("--out-json", type=Path, default=None)
 
     p_sa = sub.add_parser("stage-a")
     p_sa.add_argument("--scan-json", type=Path, default=DEFAULT_SCAN_JSON)
@@ -76,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "scan-bin":
         return run_scan_bin(args)
+    if args.cmd == "scan-bins":
+        return run_scan_bins(args)
     if args.cmd == "stage-a":
         return run_stage_a(args)
     if args.cmd == "pick-and-throw":

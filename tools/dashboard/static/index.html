@@ -113,6 +113,8 @@
         <div class="video-frame" id="videoFrame">
           <img id="videoImg" alt="D455F 작업대 영상">
           <svg id="videoSelectSvg" class="video-select-svg" viewBox="0 0 1280 800" preserveAspectRatio="xMidYMid meet" aria-label="쓰레기 선택 오버레이"></svg>
+          <div id="tableViewBadge" class="table-view-badge hidden"></div>
+          <div id="videoHoverTip" class="video-hover-tip hidden"></div>
           <div id="videoOverlayMsg" class="video-msg">영상 수신 대기 중...</div>
         </div>
         <div id="selectedTargetBar" class="selected-bar">
@@ -135,6 +137,7 @@
                 </select>
               </label>
               <button id="selThrowBtn" type="button" class="btn btn-primary btn-sm sort-action-btn" disabled>선택 쓰레기 던지기</button>
+              <span id="selProbBadge" class="pill pill-muted hidden">P(IN) --</span>
               <button id="selClearBtn" type="button" class="btn btn-xs btn-ghost">해제</button>
             </div>
           </div>
@@ -162,6 +165,49 @@
           </div>
         </div>
       </div>
+
+      <details id="viz3dCard" class="card card-viz3d" open>
+        <summary class="card-head viz3d-summary">
+          <div class="viz3d-title-wrap">
+            <h2>작업공간 · 탄도 확률 3D</h2>
+            <span id="viz3dSummary" class="mono small muted">대기 중</span>
+          </div>
+          <div class="viz3d-controls" id="viz3dPresetBar">
+            <button type="button" class="chip active" data-cam-preset="iso">등각</button>
+            <button type="button" class="chip" data-cam-preset="top">상면</button>
+            <button type="button" class="chip" data-cam-preset="side">측면</button>
+            <button type="button" class="chip" data-cam-preset="bin">통 근접</button>
+          </div>
+        </summary>
+        <div class="viz3d-body">
+          <div id="viz3dCanvasWrap" class="viz3d-canvas-wrap">
+            <canvas id="viz3dCanvas" aria-label="작업대 및 탄도 확률 분포 3D 시각화"></canvas>
+            <div class="viz3d-hud">
+              <div class="viz3d-prob-line">
+                <span class="viz3d-prob-label">P(IN)</span>
+                <strong id="viz3dProbVal" class="mono viz3d-prob-val">--</strong>
+                <span id="viz3dReasonPill" class="pill pill-muted">대기</span>
+              </div>
+              <div id="viz3dSpreadText" class="mono small muted">분포 계산 대기</div>
+              <div id="viz3dPriorText" class="small muted"></div>
+              <div id="viz3dPalpBadge" class="pill pill-warn hidden">촉진 후 재평가 권장</div>
+            </div>
+          </div>
+          <div class="viz3d-footer">
+            <div class="toggle-chips">
+              <button type="button" id="viz3dJitterTog" class="chip active">방출 오차(MC)</button>
+              <button type="button" id="viz3dArmTog" class="chip active">로봇 팔</button>
+            </div>
+            <div class="viz3d-legend small muted">
+              <span><i class="lg-dot lg-pet"></i>PET</span>
+              <span><i class="lg-dot lg-can"></i>CAN</span>
+              <span><i class="lg-dot lg-other"></i>OTHER</span>
+              <span><i class="lg-dot lg-in"></i>입구 안</span>
+              <span><i class="lg-dot lg-out"></i>밖</span>
+            </div>
+          </div>
+        </div>
+      </details>
 
       <div class="card card-capture">
         <div class="card-head">
@@ -206,6 +252,57 @@
           <span id="sortStateBadge" class="pill pill-muted">대기</span>
         </div>
         <div class="sort-body">
+          <details id="binSearchBox" class="sub-drawer scan-box" open>
+            <summary class="sub-drawer-summary scan-summary">
+              <span>통 탐색 (방향 지정 · 360°)</span>
+              <span id="scanSearchSummary" class="mono small muted">미탐색</span>
+            </summary>
+            <div class="scan-body">
+              <div class="scan-layout">
+                <svg id="scanCompassSvg" class="scan-compass" viewBox="-74 -74 148 148" aria-label="쓰레기통 탐색 방위 다이얼"></svg>
+                <div class="scan-controls">
+                  <div class="scan-mode-row">
+                    <button type="button" id="scanModeDirBtn" class="chip active">방향 지정</button>
+                    <button type="button" id="scanMode360Btn" class="chip">360° 전방위</button>
+                  </div>
+                  <div id="scanDirControls">
+                    <div class="preset-chips scan-presets">
+                      <button type="button" class="chip" data-scan-yaw="90">+Y 90°</button>
+                      <button type="button" class="chip" data-scan-yaw="112">좌 112°</button>
+                      <button type="button" class="chip" data-scan-yaw="68">우 68°</button>
+                      <button type="button" class="chip" data-scan-yaw="0">+X 0°</button>
+                      <button type="button" class="chip" data-scan-yaw="-90">-Y -90°</button>
+                      <button type="button" class="chip" data-scan-yaw="180">-X 180°</button>
+                    </div>
+                    <div class="scan-fields">
+                      <label class="tune-field"><span>중심 방위 (°)</span><input id="scanYawInput" type="number" min="-180" max="180" step="5" value="90"></label>
+                      <label class="tune-field"><span>탐색 폭 (°)</span><input id="scanSpanInput" type="number" min="0" max="160" step="4" value="44"></label>
+                    </div>
+                  </div>
+                  <div class="scan-fields">
+                    <label class="tune-field"><span>간격 (°)</span><input id="scanStepInput" type="number" min="10" max="60" step="5" value="22"></label>
+                    <label class="tune-field"><span>피치</span>
+                      <select id="scanPitchSelect">
+                        <option value="mid,down" selected>중단 + 하단</option>
+                        <option value="mid">중단만</option>
+                        <option value="down">하단만</option>
+                        <option value="high,mid,down">상·중·하단</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="step-chips" id="scanTargetChips">
+                    <button type="button" class="chip active" data-scan-target="all">전체 통</button>
+                    <button type="button" class="chip" data-scan-target="pet">PET</button>
+                    <button type="button" class="chip" data-scan-target="can">CAN</button>
+                    <button type="button" class="chip" data-scan-target="other">OTHER</button>
+                  </div>
+                  <button id="scanBinsRunBtn" type="button" class="btn btn-primary btn-sm sort-action-btn" disabled>탐색 시작</button>
+                  <div id="scanProgressLine" class="small muted mono hidden"></div>
+                </div>
+              </div>
+            </div>
+          </details>
+
           <div class="bin-grid" id="binStatusGrid"></div>
 
           <div class="sort-run-row">
@@ -430,6 +527,7 @@
     </section>
   </main>
 
+  <script src="/viz3d.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

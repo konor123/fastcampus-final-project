@@ -44,10 +44,47 @@
   let cartStepMm = 5;
   let authenticated = false;
   let mjpegErrors = 0;
+  const TABLE_READY_LABELS = {
+    handeye_missing: "핸드아이 보정 없음",
+    cal_unverified: "핸드아이 보정 미검증",
+    robot_disconnected: "로봇 미연결",
+    robot_not_standby: "로봇 STANDBY 대기",
+    robot_busy: "로봇 동작 중",
+    stale_robot_pose: "로봇 자세 지연",
+    missing_robot_pose: "로봇 자세 없음",
+    fk_posx_mismatch: "FK/posx 오차 초과",
+    camera_not_downward: "카메라 하향 자세 아님",
+  };
+  const DIST_REASON_LABELS = {
+    OK: "투척 가능",
+    NEEDS_PALPATION: "촉진 필요",
+    OUT_OF_ENVELOPE: "입구 범위 초과",
+    NO_PLAN: "계획 없음",
+    NO_FEASIBLE_PLAN: "도달 불가",
+    BIN_NOT_SCANNED: "통 미스캔",
+    OVERRIDE_OUT_OF_RANGE: "오버라이드 범위 밖",
+    OVERRIDE_OUT_OF_PHASE: "릴리스 위상 밖",
+  };
+
   let sortTargetCls = "auto";
   let selectedTarget = null;
+  let selectedTrackId = null;
+  let pendingTrackId = null;
+  let hoverTrackId = null;
+  let lastOverlapCycle = { x: -999, y: -999, idx: 0, key: "" };
   let lastSortPayload = null;
   let pendingCalibPayload = null;
+  let lastBallisticsKey = "";
+  let ballisticsTimer = null;
+  let ballisticsData = null;
+  let ballisticsDestCls = null;
+  let viz3d = null;
+  let viz3dShowJitter = true;
+  let viz3dShowArm = true;
+  let scanMode = "directional";
+  let scanTargetCls = "all";
+  let compassDragging = false;
+  let ptrDownSnap = null;
 
   const BIN_META = [
     { cls: "pet", label: "PET #0" },
@@ -332,69 +369,16 @@
       holdEl.className = "hold-summary";
     }
 
-    const detList = $("detList");
     const dets = v.detections || [];
     const dispConf = Number(cfg.conf_thresh ?? 0.5);
     const visDets = dets.filter((d) => Number(d.conf) >= dispConf);
     renderVideoSelectOverlay(v, visDets);
+    renderDetList(dets, dispConf, v);
     renderSelectedBar(v, r, l);
-
-    if (!dets.length) {
-      detList.textContent = "";
-      const empty = document.createElement("div");
-      empty.className = "muted small";
-      empty.textContent = "검출 객체 없음";
-      detList.appendChild(empty);
-    } else {
-      detList.textContent = "";
-      dets.forEach((d) => {
-        const item = document.createElement("div");
-        const isSel = isDetMatchingSelection(d);
-        item.className = `det-item${isSel ? " selected" : ""}`;
-        item.addEventListener("click", () => selectByDetIdx(d.det_idx));
-
-        const top = document.createElement("div");
-        top.className = "det-top";
-        const left = document.createElement("span");
-        left.textContent = `${d.cls_name} ${Number(d.conf).toFixed(3)} `;
-        if (d.diagnostic_only) {
-          const db = document.createElement("span");
-          db.className = "pill pill-muted";
-          db.textContent = "진단 후보";
-          left.appendChild(db);
-        }
-        const dec = document.createElement("span");
-        dec.className = `pill ${d.decision === "PASS" ? "pill-ok" : "pill-hold"}`;
-        dec.textContent = d.decision;
-        top.append(left, dec);
-
-        const sub = document.createElement("div");
-        sub.className = "det-sub";
-        const gapStr = d.overlap_gap != null
-          ? `겹침(${d.overlap_class} ${Number(d.overlap_conf).toFixed(2)}) 차=${Number(d.overlap_gap).toFixed(3)}`
-          : "겹침 없음";
-        const dpStr = d.depth_valid_ratio != null
-          ? `깊이 ${(d.depth_valid_ratio * 100).toFixed(1)}% · ${d.depth_median_m ?? "--"}m`
-          : "깊이 없음";
-        const xyStr = Array.isArray(d.est_base_xy_mm)
-          ? ` · (${d.est_base_xy_mm[0].toFixed(0)}, ${d.est_base_xy_mm[1].toFixed(0)})mm${d.in_grasp_zone ? "" : " [범위밖]"}`
-          : "";
-        sub.textContent = `${gapStr} · ${dpStr}${d.mask_area_px ? ` · ${d.mask_area_px}px` : ""}${xyStr}`;
-        item.append(top, sub);
-
-        const reasons = (d.hold_reasons || []).map((k) => HOLD_LABELS[k] || k).join(", ");
-        if (reasons) {
-          const rEl = document.createElement("div");
-          rEl.className = "det-sub";
-          rEl.style.color = "#fde047";
-          rEl.textContent = reasons;
-          item.appendChild(rEl);
-        }
-        detList.appendChild(item);
-      });
-    }
-
     renderSortPanel(r, l);
+    renderScanCompass(r);
+    updateViz3D(v, r, dispConf);
+    scheduleBallisticsFetch(false);
 
     // Dataset stats
     const dst = st.dataset || {};
@@ -488,80 +472,222 @@
   }
 
   function isDetMatchingSelection(d) {
-    if (!selectedTarget || !d) return false;
+    if (!d) return false;
+    if (selectedTrackId != null && d.track_id != null) {
+      return Number(d.track_id) === Number(selectedTrackId);
+    }
+    if (!selectedTarget) return false;
     if (String(d.cls_name) !== String(selectedTarget.cls_name)) return false;
     const cx = d.cx != null ? Number(d.cx) : (Number(d.xyxy[0]) + Number(d.xyxy[2])) * 0.5;
     const cy = d.cy != null ? Number(d.cy) : (Number(d.xyxy[1]) + Number(d.xyxy[3])) * 0.5;
     return Math.hypot(cx - selectedTarget.cx, cy - selectedTarget.cy) <= 65;
   }
 
+  function setHoverTrack(tid) {
+    const next = tid == null ? null : Number(tid);
+    if (hoverTrackId === next) return;
+    hoverTrackId = next;
+    if (lastState) {
+      const v = lastState.vision || {};
+      const dispConf = Number((v.config || {}).conf_thresh ?? 0.5);
+      const dets = v.detections || [];
+      renderVideoSelectOverlay(v, dets.filter((d) => Number(d.conf) >= dispConf));
+      renderDetList(dets, dispConf, v);
+      if (viz3d) viz3d.setData({ hoverTrackId });
+    }
+  }
+
+  function renderDetList(dets, dispConf, v) {
+    const detList = $("detList");
+    if (!dets.length) {
+      if (!detList.dataset.empty) {
+        detList.textContent = "";
+        const empty = document.createElement("div");
+        empty.className = "muted small";
+        empty.textContent = "검출 객체 없음";
+        detList.appendChild(empty);
+        detList.dataset.empty = "1";
+      }
+      return;
+    }
+    if (detList.dataset.empty) {
+      detList.textContent = "";
+      delete detList.dataset.empty;
+    }
+    const existing = new Map();
+    detList.querySelectorAll("button.det-item[data-track-key]").forEach((el) => {
+      existing.set(el.dataset.trackKey, el);
+    });
+    const kept = new Set();
+    const tableReady = Boolean(v.table_view_ready);
+
+    dets.forEach((d) => {
+      const tKey = d.track_id != null ? `t${d.track_id}` : `i${d.det_idx}`;
+      kept.add(tKey);
+      let item = existing.get(tKey);
+      if (!item) {
+        item = document.createElement("button");
+        item.type = "button";
+        item.dataset.trackKey = tKey;
+        const top = document.createElement("div");
+        top.className = "det-top";
+        const left = document.createElement("span");
+        left.className = "det-left";
+        const dec = document.createElement("span");
+        dec.className = "det-dec pill";
+        top.append(left, dec);
+        const sub = document.createElement("div");
+        sub.className = "det-sub";
+        const rEl = document.createElement("div");
+        rEl.className = "det-sub det-reason";
+        rEl.style.color = "#fde047";
+        item.append(top, sub, rEl);
+      }
+      const selectable = Number(d.conf) >= dispConf && tableReady;
+      const isSel = isDetMatchingSelection(d);
+      const isHover = hoverTrackId != null && d.track_id != null && Number(d.track_id) === Number(hoverTrackId);
+      const isDim = Number(d.conf) < dispConf;
+      item.dataset.trackId = d.track_id != null ? String(d.track_id) : "";
+      item.dataset.detIdx = String(d.det_idx ?? "");
+      item.dataset.frameId = String(v.frame_id ?? "");
+      item.className = `det-item${isSel ? " selected" : ""}${isHover ? " hovered" : ""}${isDim ? " dim" : ""}`;
+      item.disabled = !tableReady && isDim;
+
+      const left = item.querySelector(".det-left");
+      left.textContent = `${d.cls_name} ${Number(d.conf).toFixed(3)}${isDim ? " [임계값 미만]" : d.diagnostic_only ? " [진단]" : ""}`;
+      const dec = item.querySelector(".det-dec");
+      dec.className = `det-dec pill ${d.decision === "PASS" ? "pill-ok" : "pill-hold"}`;
+      dec.textContent = d.decision;
+
+      const sub = item.querySelector(".det-sub");
+      const gapStr = d.overlap_gap != null
+        ? `겹침(${d.overlap_class} ${Number(d.overlap_conf).toFixed(2)}) 차=${Number(d.overlap_gap).toFixed(3)}`
+        : "겹침 없음";
+      const xyStr = Array.isArray(d.est_base_xy_mm)
+        ? ` · (${d.est_base_xy_mm[0].toFixed(0)}, ${d.est_base_xy_mm[1].toFixed(0)})mm${d.in_grasp_zone ? "" : " [범위밖]"}`
+        : "";
+      const massStr = d.physical_prior && d.physical_prior.mass_est_g != null
+        ? ` · ~${Number(d.physical_prior.mass_est_g).toFixed(0)}g`
+        : "";
+      sub.textContent = `${gapStr}${xyStr}${massStr}`;
+
+      const rEl = item.querySelector(".det-reason");
+      const reasons = (d.hold_reasons || []).map((k) => HOLD_LABELS[k] || k).join(", ");
+      rEl.textContent = reasons;
+      rEl.classList.toggle("hidden", !reasons);
+
+      item.title = selectable ? "클릭하여 선택" : (!tableReady ? "작업대 정지 자세에서 선택 가능" : "표시 임계값 미만");
+      detList.appendChild(item);
+    });
+
+    existing.forEach((el, key) => {
+      if (!kept.has(key)) el.remove();
+    });
+  }
+
   function renderVideoSelectOverlay(v, visDets) {
     const svg = $("videoSelectSvg");
+    const badge = $("tableViewBadge");
     const size = Array.isArray(v.image_size) && v.image_size.length === 2 ? v.image_size : [1280, 800];
-    svg.setAttribute("viewBox", `0 0 ${size[0]} ${size[1]}`);
+    if (svg.getAttribute("viewBox") !== `0 0 ${size[0]} ${size[1]}`) {
+      svg.setAttribute("viewBox", `0 0 ${size[0]} ${size[1]}`);
+    }
+    const tableReady = Boolean(v.table_view_ready);
     const interactive = currentView !== "depth" && Boolean(v.has_frame);
     svg.classList.toggle("disabled", !interactive);
-    svg.textContent = "";
-    if (!interactive) return;
+    if (!tableReady && Boolean(v.has_frame) && currentView !== "depth") {
+      badge.textContent = `선택 대기 · ${TABLE_READY_LABELS[v.table_view_reason] || v.table_view_reason || "자세 확인 중"}`;
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
 
     const NS = "http://www.w3.org/2000/svg";
-    visDets.forEach((d) => {
+    let gBoxes = svg.querySelector("g.sel-boxes-layer");
+    let gRet = svg.querySelector("g.sel-reticle-layer");
+    if (!gBoxes) {
+      gBoxes = document.createElementNS(NS, "g");
+      gBoxes.setAttribute("class", "sel-boxes-layer");
+      svg.appendChild(gBoxes);
+    }
+    if (!gRet) {
+      gRet = document.createElementNS(NS, "g");
+      gRet.setAttribute("class", "sel-reticle-layer");
+      svg.appendChild(gRet);
+    }
+
+    if (!interactive) {
+      gBoxes.textContent = "";
+      gRet.textContent = "";
+      return;
+    }
+
+    // Draw largest boxes first so smaller nested detections stay visually on top.
+    const sorted = visDets.slice().sort((a, b) => {
+      const aa = Math.max(1, (Number(a.xyxy[2]) - Number(a.xyxy[0])) * (Number(a.xyxy[3]) - Number(a.xyxy[1])));
+      const ab = Math.max(1, (Number(b.xyxy[2]) - Number(b.xyxy[0])) * (Number(b.xyxy[3]) - Number(b.xyxy[1])));
+      return ab - aa;
+    });
+
+    const existing = new Map();
+    gBoxes.querySelectorAll("rect.sel-box[data-track-key]").forEach((el) => {
+      existing.set(el.dataset.trackKey, el);
+    });
+    const kept = new Set();
+    let activeDet = null;
+
+    sorted.forEach((d) => {
       const [x1, y1, x2, y2] = d.xyxy.map(Number);
       const w = Math.max(4, x2 - x1);
       const h = Math.max(4, y2 - y1);
+      const tKey = d.track_id != null ? `t${d.track_id}` : `i${d.det_idx}`;
+      kept.add(tKey);
+      let rect = existing.get(tKey);
+      if (!rect) {
+        rect = document.createElementNS(NS, "rect");
+        rect.dataset.trackKey = tKey;
+        rect.setAttribute("rx", "6");
+      }
+      const cls = ["pet", "can", "other"].includes(String(d.cls_name)) ? String(d.cls_name) : "other";
       const active = isDetMatchingSelection(d);
-      const inZone = d.in_grasp_zone !== false;
-
-      const rect = document.createElementNS(NS, "rect");
+      const pending = pendingTrackId != null && d.track_id != null && Number(d.track_id) === Number(pendingTrackId);
+      const hovered = hoverTrackId != null && d.track_id != null && Number(d.track_id) === Number(hoverTrackId);
+      const zoneCls = !tableReady ? "unready" : (d.in_grasp_zone !== false ? "in-zone" : "out-zone");
       rect.setAttribute("x", String(x1));
       rect.setAttribute("y", String(y1));
       rect.setAttribute("width", String(w));
       rect.setAttribute("height", String(h));
-      rect.setAttribute("rx", "6");
-      rect.setAttribute("class", `sel-box ${inZone ? "in-zone" : "out-zone"}${active ? " active" : ""}`);
-      rect.dataset.detIdx = String(d.det_idx ?? "");
-      rect.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        selectByDetIdx(d.det_idx);
-      });
-      svg.appendChild(rect);
-
-      if (active) {
-        const cx = (x1 + x2) * 0.5;
-        const cy = (y1 + y2) * 0.5;
-        const l1 = document.createElementNS(NS, "line");
-        l1.setAttribute("x1", String(cx - 18));
-        l1.setAttribute("y1", String(cy));
-        l1.setAttribute("x2", String(cx + 18));
-        l1.setAttribute("y2", String(cy));
-        l1.setAttribute("class", "sel-reticle");
-        const l2 = document.createElementNS(NS, "line");
-        l2.setAttribute("x1", String(cx));
-        l2.setAttribute("y1", String(cy - 18));
-        l2.setAttribute("x2", String(cx));
-        l2.setAttribute("y2", String(cy + 18));
-        l2.setAttribute("class", "sel-reticle");
-        svg.append(l1, l2);
-
-        const lbl = Array.isArray(selectedTarget.est_base_xy_mm)
-          ? `선택 ${selectedTarget.cls_name} (${selectedTarget.est_base_xy_mm[0].toFixed(0)},${selectedTarget.est_base_xy_mm[1].toFixed(0)})`
-          : `선택 ${selectedTarget.cls_name}`;
-        const tw = Math.max(120, lbl.length * 13 + 18);
-        const by = Math.max(8, y1 - 36);
-        const bg = document.createElementNS(NS, "rect");
-        bg.setAttribute("x", String(x1));
-        bg.setAttribute("y", String(by));
-        bg.setAttribute("width", String(tw));
-        bg.setAttribute("height", "30");
-        bg.setAttribute("class", "sel-label-bg");
-        const tx = document.createElementNS(NS, "text");
-        tx.setAttribute("x", String(x1 + 9));
-        tx.setAttribute("y", String(by + 22));
-        tx.setAttribute("class", "sel-label-txt");
-        tx.textContent = lbl;
-        svg.append(bg, tx);
-      }
+      rect.setAttribute(
+        "class",
+        `sel-box cls-${cls} ${zoneCls}${hovered ? " hovered" : ""}${pending ? " pending" : ""}${active ? " active" : ""}`
+      );
+      gBoxes.appendChild(rect);
+      if (active) activeDet = d;
     });
+
+    existing.forEach((el, key) => {
+      if (!kept.has(key)) el.remove();
+    });
+
+    gRet.textContent = "";
+    if (activeDet) {
+      const [x1, y1, x2, y2] = activeDet.xyxy.map(Number);
+      const cx = (x1 + x2) * 0.5;
+      const cy = (y1 + y2) * 0.5;
+      const l1 = document.createElementNS(NS, "line");
+      l1.setAttribute("x1", String(cx - 18));
+      l1.setAttribute("y1", String(cy));
+      l1.setAttribute("x2", String(cx + 18));
+      l1.setAttribute("y2", String(cy));
+      l1.setAttribute("class", "sel-reticle");
+      const l2 = document.createElementNS(NS, "line");
+      l2.setAttribute("x1", String(cx));
+      l2.setAttribute("y1", String(cy - 18));
+      l2.setAttribute("x2", String(cx));
+      l2.setAttribute("y2", String(cy + 18));
+      l2.setAttribute("class", "sel-reticle");
+      gRet.append(l1, l2);
+    }
   }
 
   function showSelMsg(msg, isError = false) {
@@ -582,9 +708,10 @@
     if (!selectedTarget) {
       $("selectedEmptyHint").classList.remove("hidden");
       $("selectedContent").classList.add("hidden");
+      $("selProbBadge").classList.add("hidden");
       $("selectedEmptyHint").textContent = v.table_view_ready
-        ? "카메라 화면의 쓰레기 상자나 우측 검출 목록을 눌러 던질 대상을 선택하세요."
-        : `카메라 선택은 작업대 하향 정지 자세에서 가능합니다 (${v.table_view_reason || "대기 중"}).`;
+        ? "카메라 화면의 쓰레기 상자나 우측 검출 목록·3D 작업대를 눌러 던질 대상을 선택하세요."
+        : `카메라 선택은 작업대 하향 정지 자세에서 가능합니다 (${TABLE_READY_LABELS[v.table_view_reason] || v.table_view_reason || "대기 중"}).`;
       $("selThrowBtn").disabled = true;
       return;
     }
@@ -611,6 +738,7 @@
     const btn = $("selThrowBtn");
     btn.disabled = !(unlocked && selectedTarget.in_grasp_zone && binReady);
     btn.title = !binReady ? `${effBin.toUpperCase()} 통의 보정(Stage A)이 필요합니다.` : "";
+    renderProbBadge(ballisticsData);
   }
 
   function renderSortPanel(r, l) {
@@ -636,70 +764,91 @@
       sb.className = "pill pill-muted";
     }
 
+    // Keyed bin card update avoids dropping clicks during 4 Hz SSE ticks.
     const binGrid = $("binStatusGrid");
-    binGrid.textContent = "";
     BIN_META.forEach(({ cls, label }) => {
       const info = bins[cls] || {};
-      const card = document.createElement("div");
-      card.className = `bin-card${info.stage_a_ready ? " ready" : info.stale_stage_a ? " stale" : ""}`;
+      let card = binGrid.querySelector(`.bin-card[data-bin-cls="${cls}"]`);
+      if (!card) {
+        card = document.createElement("div");
+        card.dataset.binCls = cls;
+        const top = document.createElement("div");
+        top.className = "bin-top";
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = label;
+        const stSpan = document.createElement("span");
+        stSpan.className = "bin-st pill";
+        top.append(nameSpan, stSpan);
+        const meta = document.createElement("div");
+        meta.className = "bin-meta mono";
+        const acts = document.createElement("div");
+        acts.className = "bin-actions";
+        const bScan = document.createElement("button");
+        bScan.type = "button";
+        bScan.className = "btn btn-xs btn-bin-scan";
+        bScan.textContent = "스캔";
+        bScan.addEventListener("click", () => requestCalibrationJob("scan_bin", cls));
+        const bSa = document.createElement("button");
+        bSa.type = "button";
+        bSa.className = "btn btn-xs btn-bin-sa";
+        bSa.textContent = "보정";
+        bSa.addEventListener("click", () => requestCalibrationJob("stage_a", cls));
+        const bBoth = document.createElement("button");
+        bBoth.type = "button";
+        bBoth.className = "btn btn-xs btn-bin-both";
+        bBoth.textContent = "일괄";
+        bBoth.addEventListener("click", () => requestCalibrationJob("calibrate_bin", cls));
+        acts.append(bScan, bSa, bBoth);
+        card.append(top, meta, acts);
+        binGrid.appendChild(card);
+      }
 
-      const top = document.createElement("div");
-      top.className = "bin-top";
-      const nameSpan = document.createElement("span");
-      nameSpan.textContent = label;
-      const stSpan = document.createElement("span");
+      card.className = `bin-card${info.stage_a_ready ? " ready" : info.stale_stage_a ? " stale" : ""}`;
+      const stSpan = card.querySelector(".bin-st");
       if (info.stage_a_ready) {
-        stSpan.className = "pill pill-ok";
+        stSpan.className = "bin-st pill pill-ok";
         stSpan.textContent = "완료";
       } else if (info.stale_stage_a) {
-        stSpan.className = "pill pill-warn";
+        stSpan.className = "bin-st pill pill-warn";
         stSpan.textContent = "재보정";
       } else if (info.scan_ready) {
-        stSpan.className = "pill pill-warn";
-        stSpan.textContent = "스캔만";
+        stSpan.className = "bin-st pill pill-warn";
+        stSpan.textContent = info.in_throw_sector === false ? "섹터밖" : "스캔만";
       } else {
-        stSpan.className = "pill pill-muted";
+        stSpan.className = "bin-st pill pill-muted";
         stSpan.textContent = "미보정";
       }
-      top.append(nameSpan, stSpan);
 
-      const meta = document.createElement("div");
-      meta.className = "bin-meta mono";
+      const meta = card.querySelector(".bin-meta");
       if (info.stage_a_ready) {
         meta.textContent = `R=${info.R_bin_m ?? "?"} v=${info.vel_scale ?? "?"}`;
       } else if (info.scan_ready) {
-        meta.textContent = `R=${info.R_bin_m ?? "?"} (A대기)`;
+        const j1Txt = info.j1_throw_deg != null ? ` J1=${Number(info.j1_throw_deg).toFixed(0)}°` : "";
+        meta.textContent = `R=${info.R_bin_m ?? "?"}${j1Txt}`;
       } else {
         meta.textContent = "스캔 필요";
       }
 
-      const acts = document.createElement("div");
-      acts.className = "bin-actions";
-      const bScan = document.createElement("button");
-      bScan.type = "button";
-      bScan.className = "btn btn-xs";
-      bScan.textContent = "스캔";
-      bScan.disabled = !unlocked;
-      bScan.addEventListener("click", () => requestCalibrationJob("scan_bin", cls));
-
-      const bSa = document.createElement("button");
-      bSa.type = "button";
-      bSa.className = "btn btn-xs";
-      bSa.textContent = "보정";
-      bSa.disabled = !unlocked || !info.scan_ready;
-      bSa.addEventListener("click", () => requestCalibrationJob("stage_a", cls));
-
-      const bBoth = document.createElement("button");
-      bBoth.type = "button";
-      bBoth.className = "btn btn-xs";
-      bBoth.textContent = "일괄";
-      bBoth.disabled = !unlocked;
-      bBoth.addEventListener("click", () => requestCalibrationJob("calibrate_bin", cls));
-      acts.append(bScan, bSa, bBoth);
-
-      card.append(top, meta, acts);
-      binGrid.appendChild(card);
+      card.querySelector(".btn-bin-scan").disabled = !unlocked;
+      card.querySelector(".btn-bin-sa").disabled = !unlocked || !info.scan_ready || info.in_throw_sector === false;
+      card.querySelector(".btn-bin-both").disabled = !unlocked;
     });
+
+    const scanBtn = $("scanBinsRunBtn");
+    if (scanBtn) scanBtn.disabled = !unlocked;
+    const foundCnt = BIN_META.filter(({ cls }) => Boolean((bins[cls] || {}).scan_ready)).length;
+    $("scanSearchSummary").textContent = `${foundCnt}/3 발견`;
+    const spEl = $("scanProgressLine");
+    if (running && sj.kind === "scan_bins" && sj.scan_progress) {
+      const sp = sj.scan_progress;
+      spEl.textContent = `${sp.pose_idx ?? 0}/${sp.pose_total ?? "?"} · J1=${sp.yaw_deg ?? "--"}° · 발견: ${(sp.found_bins || []).join(",") || "없음"}`;
+      spEl.classList.remove("hidden");
+    } else if (!running && sj.kind === "scan_bins" && sj.finished_at) {
+      spEl.textContent = sj.message || "";
+      spEl.classList.remove("hidden");
+    } else {
+      spEl.classList.add("hidden");
+    }
 
     const autoReady = sortTargetCls === "auto"
       ? Object.values(bins).some((b) => b.stage_a_ready)
@@ -821,31 +970,283 @@
     }
   }
 
-  async function selectByPixel(u, v) {
+  function renderProbBadge(dist) {
+    const sp = $("selProbBadge");
+    if (!selectedTarget || !dist) {
+      sp.classList.add("hidden");
+      return;
+    }
+    if (!dist.feasible) {
+      sp.textContent = DIST_REASON_LABELS[dist.reason] || dist.reason || "불가";
+      sp.className = "pill pill-muted";
+      return;
+    }
+    const p = viz3dShowJitter && dist.in_bin_prob_3d != null ? dist.in_bin_prob_3d : dist.in_bin_prob_drag;
+    const pct = Math.round(Number(p || 0) * 100);
+    sp.textContent = `P(IN) ${pct}%`;
+    sp.className = `pill ${pct >= 80 ? "pill-ok" : pct >= 50 ? "pill-warn" : "pill-bad"}`;
+  }
+
+  function updateViz3D(v, r, dispConf) {
+    const dets = v.detections || [];
+    const visCount = dets.filter((d) => Number(d.conf) >= dispConf && (d.est_base_xy_mm || d.mask_grasp_base_xy_mm)).length;
+    const pTxt = (() => {
+      if (!ballisticsData || !ballisticsData.feasible) return "P(IN) --";
+      const p = viz3dShowJitter && ballisticsData.in_bin_prob_3d != null
+        ? ballisticsData.in_bin_prob_3d
+        : ballisticsData.in_bin_prob_drag;
+      return `P(IN) ${Math.round(Number(p || 0) * 100)}%`;
+    })();
+    $("viz3dSummary").textContent = `${pTxt} · 쓰레기 ${visCount}개`;
+
+    if (viz3d) {
+      viz3d.setData({
+        detections: dets,
+        confThresh: dispConf,
+        robot: r,
+        bins: r.sort_bins || {},
+        destBinCls: ballisticsDestCls,
+        ballistics: ballisticsData,
+        selectedTrackId,
+        hoverTrackId,
+        tableViewReady: Boolean(v.table_view_ready),
+      });
+    }
+  }
+
+  function buildBallisticsRequest() {
+    const destOv = $("selDestOverride").value;
+    const body = {
+      include_jitter: Boolean(viz3dShowJitter),
+    };
+    if (selectedTrackId != null) body.track_id = selectedTrackId;
+    if (selectedTarget) {
+      body.target_cls = selectedTarget.cls_name;
+      if (destOv) body.dest_bin_cls = destOv;
+    } else if (sortTargetCls !== "auto") {
+      body.target_cls = sortTargetCls;
+    }
+    const vs = readOptionalNum("tuneVelScale");
+    if (vs !== null) body.vel_scale_override = vs;
+    const tj = readOptionalNum("tuneTrigJ5");
+    if (tj !== null) body.trig_j5_override = tj;
+    const kd = readOptionalNum("tuneKDrag");
+    if (kd !== null) body.k_drag_override = kd;
+    const ve = readOptionalNum("tuneVEff");
+    if (ve !== null) body.v_eff_override = ve;
+    return body;
+  }
+
+  function scheduleBallisticsFetch(force = false) {
+    if (!authenticated || !lastState) return;
+    const bins = (lastState.robot || {}).sort_bins || {};
+    const binSig = BIN_META.map(({ cls }) => `${cls}:${bins[cls]?.scan_ts || ""}:${bins[cls]?.stage_a_ts || ""}`).join("|");
+    const req = buildBallisticsRequest();
+    const key = JSON.stringify({ req, binSig });
+    if (!force && key === lastBallisticsKey) return;
+    lastBallisticsKey = key;
+    if (ballisticsTimer) clearTimeout(ballisticsTimer);
+    ballisticsTimer = setTimeout(async () => {
+      try {
+        const res = await api("/api/sort/ballistics_3d", "POST", req);
+        ballisticsData = res.distribution || null;
+        ballisticsDestCls = res.dest_bin_cls || null;
+        renderBallisticsHud(res);
+        renderProbBadge(ballisticsData);
+        if (lastState) {
+          const v = lastState.vision || {};
+          updateViz3D(v, lastState.robot || {}, Number((v.config || {}).conf_thresh ?? 0.5));
+        }
+      } catch (_) {}
+    }, force ? 10 : 120);
+  }
+
+  function renderBallisticsHud(res) {
+    const d = res.distribution || {};
+    const pv = $("viz3dProbVal");
+    const rp = $("viz3dReasonPill");
+    const st = $("viz3dSpreadText");
+    const pt = $("viz3dPriorText");
+    const pb = $("viz3dPalpBadge");
+
+    if (!d.feasible) {
+      pv.textContent = "--";
+      pv.style.color = "#9aa4b2";
+      rp.textContent = DIST_REASON_LABELS[d.reason] || d.reason || "불가";
+      rp.className = "pill pill-muted";
+      st.textContent = d.detail || "스캔·보정된 통이 필요합니다";
+      pt.textContent = "";
+      pb.classList.add("hidden");
+      return;
+    }
+
+    const pMain = viz3dShowJitter && d.in_bin_prob_3d != null ? d.in_bin_prob_3d : d.in_bin_prob_drag;
+    const pct = Math.round(Number(pMain || 0) * 100);
+    pv.textContent = `${pct}%`;
+    pv.style.color = pct >= 80 ? "#4ade80" : pct >= 50 ? "#fde047" : "#fca5a5";
+    rp.textContent = DIST_REASON_LABELS[d.reason] || d.reason || "예상";
+    rp.className = `pill ${d.reason === "OK" ? "pill-ok" : d.reason === "NEEDS_PALPATION" ? "pill-warn" : "pill-bad"}`;
+
+    const parts = [];
+    if (d.spread_mm != null) parts.push(`폭 ${d.spread_mm}/250mm`);
+    if (d.in_bin_prob_drag != null && d.in_bin_prob_3d != null) {
+      parts.push(`항력만 ${Math.round(d.in_bin_prob_drag * 100)}%`);
+    }
+    if (d.std_r_mm != null && d.std_lat_mm != null && viz3dShowJitter) {
+      parts.push(`σ=(${d.std_r_mm}, ${d.std_lat_mm})mm`);
+    }
+    st.textContent = parts.join(" · ");
+
+    const pr = res.prior || {};
+    const destLbl = (res.dest_bin_cls || "").toUpperCase();
+    const srcLbl = res.bin_status?.plan_source === "stage_a" ? "Stage A 보정" : "스캔 예상";
+    const objLbl = res.object_assumed ? `${(res.target_cls || "").toUpperCase()} 가정` : `${(res.target_cls || "").toUpperCase()} 실측`;
+    pt.textContent = `${objLbl} → ${destLbl} (${srcLbl}) · k=${d.k_drag_lo}–${d.k_drag_hi}${pr.mass_est_g ? ` · ~${Number(pr.mass_est_g).toFixed(0)}g` : ""}`;
+    pb.classList.toggle("hidden", !d.needs_palpation_narrowing);
+  }
+
+  function renderScanCompass(r) {
+    const svg = $("scanCompassSvg");
+    if (!svg) return;
+    const NS = "http://www.w3.org/2000/svg";
+    svg.textContent = "";
+    const polar = (deg, rad) => {
+      // Top = +Y (90 deg), Right = +X (0 deg), Left = -X (180/-180), Bottom = -Y (-90 deg).
+      const a = (deg * Math.PI) / 180;
+      return [rad * Math.cos(a), -rad * Math.sin(a)];
+    };
+    const mk = (tag, attrs) => {
+      const el = document.createElementNS(NS, tag);
+      Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+      return el;
+    };
+    const arcPath = (startDeg, endDeg, rIn, rOut) => {
+      const pts = [];
+      const steps = 20;
+      for (let i = 0; i <= steps; i++) {
+        pts.push(polar(startDeg + ((endDeg - startDeg) * i) / steps, rOut));
+      }
+      for (let i = steps; i >= 0; i--) {
+        pts.push(polar(startDeg + ((endDeg - startDeg) * i) / steps, rIn));
+      }
+      return "M" + pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("L") + "Z";
+    };
+
+    svg.appendChild(mk("circle", { cx: 0, cy: 0, r: 62, fill: "#0f151f", stroke: "#334155", "stroke-width": 1.2 }));
+    // Throwable sector 40..140 deg
+    svg.appendChild(mk("path", { d: arcPath(40, 140, 18, 60), fill: "rgba(59,130,246,0.18)", stroke: "rgba(59,130,246,0.5)", "stroke-width": 1 }));
+
+    // Active sweep highlight
+    if (scanMode === "full360") {
+      svg.appendChild(mk("circle", { cx: 0, cy: 0, r: 58, fill: "none", stroke: "#22d3ee", "stroke-width": 2.5, "stroke-dasharray": "6 4" }));
+    } else {
+      const yaw = Number($("scanYawInput").value || 90);
+      const span = Math.max(4, Number($("scanSpanInput").value || 44));
+      svg.appendChild(mk("path", { d: arcPath(yaw - span * 0.5, yaw + span * 0.5, 16, 60), fill: "rgba(34,211,238,0.22)", stroke: "#22d3ee", "stroke-width": 1.5 }));
+      const [hx, hy] = polar(yaw, 56);
+      svg.appendChild(mk("line", { x1: 0, y1: 0, x2: hx.toFixed(1), y2: hy.toFixed(1), stroke: "#22d3ee", "stroke-width": 2 }));
+    }
+
+    // Cardinal labels
+    [["+Y", 90], ["+X", 0], ["-Y", -90], ["-X", 180]].forEach(([lbl, deg]) => {
+      const [tx, ty] = polar(deg, 46);
+      const t = mk("text", { x: tx.toFixed(1), y: (ty + 3).toFixed(1), "text-anchor": "middle", fill: "#64748b", "font-size": 8.5, "font-family": "monospace" });
+      t.textContent = lbl;
+      svg.appendChild(t);
+    });
+
+    // Discovered bin dots
+    const bins = (r && r.sort_bins) || {};
+    const dotCol = { pet: "#38bdf8", can: "#22c55e", other: "#c084fc" };
+    Object.entries(bins).forEach(([cls, bi]) => {
+      if (!bi || !bi.scan_ready || bi.j1_throw_deg == null) return;
+      const [bx, by] = polar(Number(bi.j1_throw_deg), 51);
+      svg.appendChild(mk("circle", {
+        cx: bx.toFixed(1),
+        cy: by.toFixed(1),
+        r: 5,
+        fill: bi.in_throw_sector ? dotCol[cls] : "#94a3b8",
+        stroke: "#0f172a",
+        "stroke-width": 1.2,
+      }));
+    });
+
+    // Live robot J1 needle
+    const posj = r && Array.isArray(r.posj_deg) ? r.posj_deg : null;
+    if (posj && posj[0] != null) {
+      const [nx, ny] = polar(Number(posj[0]), 38);
+      svg.appendChild(mk("line", { x1: 0, y1: 0, x2: nx.toFixed(1), y2: ny.toFixed(1), stroke: "#f8fafc", "stroke-width": 2 }));
+    }
+    svg.appendChild(mk("circle", { cx: 0, cy: 0, r: 4, fill: "#e2e8f0" }));
+  }
+
+  function svgPointFromClient(svg, clientX, clientY) {
+    const ctm = svg.getScreenCTM && svg.getScreenCTM();
+    if (!ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    return pt.matrixTransform(ctm.inverse());
+  }
+
+  function hitTestVisibleDets(u, v, dets, tolImgPx) {
+    const boxHits = [];
+    const nearHits = [];
+    dets.forEach((d) => {
+      const [x1, y1, x2, y2] = d.xyxy.map(Number);
+      if (u >= x1 && u <= x2 && v >= y1 && v <= y2) {
+        boxHits.push({ area: Math.max(1, (x2 - x1) * (y2 - y1)), det: d });
+      } else {
+        const dx = Math.max(0, x1 - u, u - x2);
+        const dy = Math.max(0, y1 - v, v - y2);
+        const dist = Math.hypot(dx, dy);
+        if (dist <= tolImgPx) nearHits.push({ dist, det: d });
+      }
+    });
+    if (boxHits.length) {
+      boxHits.sort((a, b) => a.area - b.area);
+      return boxHits.map((x) => x.det);
+    }
+    if (nearHits.length) {
+      nearHits.sort((a, b) => a.dist - b.dist);
+      return [nearHits[0].det];
+    }
+    return [];
+  }
+
+  async function selectWithPayload(body, optimisticTrackId = null) {
+    if (optimisticTrackId != null) {
+      pendingTrackId = Number(optimisticTrackId);
+      if (lastState) {
+        const v = lastState.vision || {};
+        const dispConf = Number((v.config || {}).conf_thresh ?? 0.5);
+        renderVideoSelectOverlay(v, (v.detections || []).filter((d) => Number(d.conf) >= dispConf));
+      }
+    }
     try {
-      const res = await api("/api/sort/select", "POST", { u, v });
+      const res = await api("/api/sort/select", "POST", body);
       selectedTarget = res.selection;
+      selectedTrackId = res.selection.track_id != null ? Number(res.selection.track_id) : null;
+      pendingTrackId = null;
       showSelMsg("");
       if (lastState) renderState(lastState);
+      scheduleBallisticsFetch(true);
     } catch (err) {
-      selectedTarget = null;
+      pendingTrackId = null;
       showSelMsg(err.message, true);
       if (lastState) renderState(lastState);
     }
   }
 
-  async function selectByDetIdx(detIdx) {
-    if (detIdx == null) return;
-    try {
-      const res = await api("/api/sort/select", "POST", { det_idx: Number(detIdx) });
-      selectedTarget = res.selection;
-      showSelMsg("");
-      if (lastState) renderState(lastState);
-    } catch (err) {
-      selectedTarget = null;
-      showSelMsg(err.message, true);
-      if (lastState) renderState(lastState);
-    }
+  async function selectByPixel(u, v, extra = {}) {
+    return selectWithPayload({ u, v, ...extra });
+  }
+
+  async function selectByDetIdx(detIdx, extra = {}) {
+    if (detIdx == null && extra.track_id == null) return;
+    const body = { ...extra };
+    if (extra.track_id == null) body.det_idx = Number(detIdx);
+    return selectWithPayload(body, extra.track_id ?? null);
   }
 
   function openArtifact(key) {
@@ -1108,25 +1509,241 @@
       sendRobotCmd("/api/robot/preset", { name: "home", vel_dps: 15, acc_dps2: 30 });
     });
 
-    // Click-to-select on SVG overlay (empty space clears selection).
-    $("videoSelectSvg").addEventListener("click", (ev) => {
-      if (ev.target && ev.target.classList && ev.target.classList.contains("sel-box")) return;
-      const svg = $("videoSelectSvg");
-      const ctm = svg.getScreenCTM && svg.getScreenCTM();
-      if (!ctm) return;
-      const pt = svg.createSVGPoint();
-      pt.x = ev.clientX;
-      pt.y = ev.clientY;
-      const loc = pt.matrixTransform(ctm.inverse());
-      selectByPixel(loc.x, loc.y);
+    // Persistent root pointer handling on SVG overlay (avoids 4 Hz DOM-churn missed clicks).
+    const selSvg = $("videoSelectSvg");
+    const hoverTip = $("videoHoverTip");
+    selSvg.addEventListener("pointerdown", (ev) => {
+      if (!lastState || currentView === "depth") return;
+      const v = lastState.vision || {};
+      if (!v.has_frame || !v.table_view_ready) return;
+      const loc = svgPointFromClient(selSvg, ev.clientX, ev.clientY);
+      if (!loc) return;
+      const sz = Array.isArray(v.image_size) && v.image_size.length === 2 ? v.image_size : [1280, 800];
+      if (loc.x < 0 || loc.y < 0 || loc.x > sz[0] || loc.y > sz[1]) return;
+      const dispConf = Number((v.config || {}).conf_thresh ?? 0.5);
+      ptrDownSnap = {
+        pointerId: ev.pointerId,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        u: loc.x,
+        v: loc.y,
+        frameId: v.frame_id,
+        dets: (v.detections || []).filter((d) => Number(d.conf) >= dispConf).map((d) => ({ ...d })),
+        pointerType: ev.pointerType,
+      };
     });
+    selSvg.addEventListener("pointermove", (ev) => {
+      if (!lastState || currentView === "depth") {
+        hoverTip.classList.add("hidden");
+        return;
+      }
+      const v = lastState.vision || {};
+      const loc = svgPointFromClient(selSvg, ev.clientX, ev.clientY);
+      if (!loc) return;
+      const sz = Array.isArray(v.image_size) && v.image_size.length === 2 ? v.image_size : [1280, 800];
+      if (loc.x < 0 || loc.y < 0 || loc.x > sz[0] || loc.y > sz[1]) {
+        hoverTip.classList.add("hidden");
+        setHoverTrack(null);
+        return;
+      }
+      const ctm = selSvg.getScreenCTM && selSvg.getScreenCTM();
+      const pxScale = ctm ? Math.max(0.15, Math.hypot(ctm.a, ctm.b)) : 1;
+      const tolImg = Math.min(80, Math.max(12, 24 / pxScale));
+      const dispConf = Number((v.config || {}).conf_thresh ?? 0.5);
+      const hits = hitTestVisibleDets(loc.x, loc.y, (v.detections || []).filter((d) => Number(d.conf) >= dispConf), tolImg);
+      if (hits.length) {
+        const d = hits[0];
+        setHoverTrack(d.track_id ?? null);
+        if (ev.pointerType === "mouse") {
+          const frameRect = $("videoFrame").getBoundingClientRect();
+          const xyStr = Array.isArray(d.est_base_xy_mm) ? ` (${d.est_base_xy_mm[0].toFixed(0)},${d.est_base_xy_mm[1].toFixed(0)})` : "";
+          hoverTip.textContent = `${String(d.cls_name).toUpperCase()} ${(Number(d.conf) * 100).toFixed(0)}%${xyStr}`;
+          hoverTip.style.left = `${Math.max(6, Math.min(frameRect.width - 120, ev.clientX - frameRect.left))}px`;
+          hoverTip.style.top = `${Math.max(32, ev.clientY - frameRect.top)}px`;
+          hoverTip.classList.remove("hidden");
+        }
+      } else {
+        setHoverTrack(null);
+        hoverTip.classList.add("hidden");
+      }
+    });
+    selSvg.addEventListener("pointerleave", () => {
+      hoverTip.classList.add("hidden");
+      setHoverTrack(null);
+    });
+    selSvg.addEventListener("pointercancel", () => { ptrDownSnap = null; });
+    selSvg.addEventListener("pointerup", (ev) => {
+      const snap = ptrDownSnap;
+      ptrDownSnap = null;
+      if (!snap || ev.pointerId !== snap.pointerId) return;
+      if (Math.hypot(ev.clientX - snap.clientX, ev.clientY - snap.clientY) > 10) return;
+      const ctm = selSvg.getScreenCTM && selSvg.getScreenCTM();
+      const pxScale = ctm ? Math.max(0.15, Math.hypot(ctm.a, ctm.b)) : 1;
+      const tolImg = Math.min(80, Math.max(12, 24 / pxScale));
+      const hits = hitTestVisibleDets(snap.u, snap.v, snap.dets, tolImg);
+      if (!hits.length) {
+        // Ignore empty background taps without dropping the current selection or showing an error.
+        return;
+      }
+      let chosen = hits[0];
+      if (hits.length > 1) {
+        const key = hits.map((h) => h.track_id ?? h.det_idx).join(",");
+        if (Math.hypot(ev.clientX - lastOverlapCycle.x, ev.clientY - lastOverlapCycle.y) <= 14 && lastOverlapCycle.key === key) {
+          lastOverlapCycle.idx = (lastOverlapCycle.idx + 1) % hits.length;
+        } else {
+          lastOverlapCycle = { x: ev.clientX, y: ev.clientY, idx: 0, key };
+        }
+        chosen = hits[lastOverlapCycle.idx];
+      }
+      selectWithPayload(
+        {
+          frame_id: snap.frameId,
+          track_id: chosen.track_id ?? undefined,
+          det_idx: chosen.det_idx,
+          u: snap.u,
+          v: snap.v,
+          tol_px: tolImg,
+        },
+        chosen.track_id ?? null
+      );
+    });
+
+    // Delegated click & hover on keyed detection list
+    const detListEl = $("detList");
+    detListEl.addEventListener("click", (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest("button.det-item") : null;
+      if (!btn || btn.disabled) return;
+      const tid = btn.dataset.trackId ? Number(btn.dataset.trackId) : null;
+      const didx = btn.dataset.detIdx !== "" ? Number(btn.dataset.detIdx) : null;
+      const fid = btn.dataset.frameId ? Number(btn.dataset.frameId) : null;
+      selectByDetIdx(didx, { frame_id: fid ?? undefined, track_id: tid ?? undefined });
+    });
+    detListEl.addEventListener("pointerover", (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest("button.det-item") : null;
+      if (!btn) return;
+      const tid = btn.dataset.trackId ? Number(btn.dataset.trackId) : null;
+      setHoverTrack(tid);
+    });
+    detListEl.addEventListener("pointerleave", () => setHoverTrack(null));
+
+    // 3D workspace controls
+    const presetBar = $("viz3dPresetBar");
+    presetBar.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const btn = ev.target && ev.target.closest ? ev.target.closest("[data-cam-preset]") : null;
+      if (!btn || !viz3d) return;
+      presetBar.querySelectorAll("[data-cam-preset]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      viz3d.setPreset(btn.dataset.camPreset);
+    });
+    $("viz3dJitterTog").addEventListener("click", () => {
+      viz3dShowJitter = !viz3dShowJitter;
+      $("viz3dJitterTog").classList.toggle("active", viz3dShowJitter);
+      if (viz3d) viz3d.setOptions({ showJitter: viz3dShowJitter });
+      scheduleBallisticsFetch(true);
+    });
+    $("viz3dArmTog").addEventListener("click", () => {
+      viz3dShowArm = !viz3dShowArm;
+      $("viz3dArmTog").classList.toggle("active", viz3dShowArm);
+      if (viz3d) viz3d.setOptions({ showArm: viz3dShowArm });
+    });
+    $("viz3dCard").addEventListener("toggle", () => {
+      if ($("viz3dCard").open && viz3d) viz3d.scheduleRender();
+    });
+
+    // Trigger ballistics refresh when tuning overrides change
+    ["tuneVelScale", "tuneTrigJ5", "tuneKDrag", "tuneVEff"].forEach((id) => {
+      $(id).addEventListener("change", () => scheduleBallisticsFetch(false));
+    });
+
+    // Bin search compass & controls
+    const setScanMode = (m) => {
+      scanMode = m;
+      $("scanModeDirBtn").classList.toggle("active", m === "directional");
+      $("scanMode360Btn").classList.toggle("active", m === "full360");
+      $("scanDirControls").classList.toggle("hidden", m === "full360");
+      const stepEl = $("scanStepInput");
+      if (m === "full360") {
+        stepEl.min = "15";
+        if (Number(stepEl.value) < 30) stepEl.value = "30";
+      } else {
+        stepEl.min = "10";
+        if (Number(stepEl.value) === 30) stepEl.value = "22";
+      }
+      if (lastState) renderScanCompass(lastState.robot);
+    };
+    $("scanModeDirBtn").addEventListener("click", () => setScanMode("directional"));
+    $("scanMode360Btn").addEventListener("click", () => setScanMode("full360"));
+    document.querySelectorAll("[data-scan-yaw]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("scanYawInput").value = btn.dataset.scanYaw;
+        if (lastState) renderScanCompass(lastState.robot);
+      });
+    });
+    ["scanYawInput", "scanSpanInput"].forEach((id) => {
+      $(id).addEventListener("input", () => {
+        if (lastState) renderScanCompass(lastState.robot);
+      });
+    });
+    document.querySelectorAll("[data-scan-target]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-scan-target]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        scanTargetCls = btn.dataset.scanTarget;
+      });
+    });
+    const updateYawFromCompass = (ev) => {
+      if (scanMode !== "directional") return;
+      const svg = $("scanCompassSvg");
+      const loc = svgPointFromClient(svg, ev.clientX, ev.clientY);
+      if (!loc) return;
+      const deg = Math.round((Math.atan2(-loc.y, loc.x) * 180) / Math.PI);
+      $("scanYawInput").value = String(Math.max(-180, Math.min(180, deg)));
+      if (lastState) renderScanCompass(lastState.robot);
+    };
+    $("scanCompassSvg").addEventListener("pointerdown", (ev) => {
+      if (scanMode !== "directional") return;
+      compassDragging = true;
+      updateYawFromCompass(ev);
+    });
+    $("scanCompassSvg").addEventListener("pointermove", (ev) => {
+      if (compassDragging) updateYawFromCompass(ev);
+    });
+    window.addEventListener("pointerup", () => { compassDragging = false; });
+
+    $("scanBinsRunBtn").addEventListener("click", () => {
+      const pitches = $("scanPitchSelect").value.split(",").filter(Boolean);
+      const payload = {
+        kind: "scan_bins",
+        mode: scanMode,
+        yaw_deg: Number($("scanYawInput").value || 90),
+        span_deg: Number($("scanSpanInput").value || 44),
+        step_deg: Number($("scanStepInput").value || (scanMode === "full360" ? 30 : 22)),
+        pitches,
+        target_cls: scanTargetCls,
+      };
+      if (scanMode === "full360") {
+        pendingCalibPayload = payload;
+        $("calibConfirmTitle").textContent = "360° 전방위 통 탐색 확인";
+        $("calibConfirmDesc").textContent = "로봇이 J1 -180° ~ +180° 구간을 순회하며 통 마커(PET/CAN/OTHER)를 탐색합니다. 전 반경 장애물·케이블 간섭이 없는지 확인하세요.";
+        $("calibConfirmModal").classList.remove("hidden");
+        return;
+      }
+      startSortJob(payload);
+    });
+
     $("selClearBtn").addEventListener("click", () => {
       selectedTarget = null;
+      selectedTrackId = null;
+      pendingTrackId = null;
       showSelMsg("");
       if (lastState) renderState(lastState);
+      scheduleBallisticsFetch(true);
     });
     $("selDestOverride").addEventListener("change", () => {
       if (lastState) renderState(lastState);
+      scheduleBallisticsFetch(true);
     });
     $("selThrowBtn").addEventListener("click", () => {
       if (!selectedTarget) return;
@@ -1178,6 +1795,20 @@
   async function init() {
     buildJointJogGrid();
     setupVideoErrorFallback();
+    if (window.matchMedia && window.matchMedia("(max-width: 980px)").matches) {
+      $("viz3dCard").open = false;
+      $("binSearchBox").open = false;
+    }
+    if (window.Workspace3DView && $("viz3dCanvas")) {
+      viz3d = new window.Workspace3DView($("viz3dCanvas"), {
+        onHoverTrack: (tid) => setHoverTrack(tid),
+        onSelectTrack: (tid) => {
+          if (tid == null) return;
+          const v = (lastState && lastState.vision) || {};
+          selectByDetIdx(null, { frame_id: v.frame_id, track_id: tid });
+        },
+      });
+    }
     bindEvents();
     try {
       const st = await api("/api/auth/status");
